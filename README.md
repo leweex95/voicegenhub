@@ -27,12 +27,13 @@ pip install 'voicegenhub[edge]'
 - **Kokoro TTS** (Apache 2.0 licensed, self-hosted lightweight TTS): `voicegenhub[kokoro]`
 - **Bark TTS** (MIT licensed, self-hosted high-naturalness TTS with prosody control)
 - **Chatterbox TTS** (MIT licensed, multilingual with emotion control) - Works on CPU or GPU: `voicegenhub[chatterbox]`; Kaggle GPU execution: `voicegenhub[kaggle]`
-- **Qwen 3 TTS** (Apache 2.0 licensed, multilingual with voice design and cloning) - State-of-the-art quality
+- **Qwen 3 TTS** (Apache 2.0 licensed, multilingual with voice design and cloning) - Works locally or on a Kaggle GPU: `voicegenhub[qwen]` and `voicegenhub[kaggle]`
 - **ElevenLabs TTS** (commercial, high-quality voices)
 
 ### Voice Cloning Support
 
-For voice cloning features with Chatterbox TTS:
+For local voice cloning with Chatterbox TTS (Qwen cloning is available locally
+with `voicegenhub[qwen]` and on Kaggle through `voicegenhub[kaggle]`):
 
 ```bash
 pip install voicegenhub[voice-cloning]
@@ -118,6 +119,84 @@ provider skips IDs whose latest run is queued or running. The default notebook
 remains `yourname/voicegenhub-chatterbox`. A new run that stays queued for five
 minutes is cancelled and redeployed, up to three attempts; once it is running,
 it is allowed to finish normally.
+
+### Qwen 3 TTS on a Kaggle GPU
+
+Qwen 3 TTS can run locally or on a Kaggle GPU through the same connector-backed
+backend. Install the extra and configure credentials first:
+
+```bash
+pip install 'voicegenhub[kaggle]'
+# Configure ~/.kaggle/kaggle.json (or Kaggle's supported environment variables)
+```
+
+Select the remote backend with the `qwen-kaggle` preset, or use `--gpu` as a
+shortcut with the `qwen` provider:
+
+```bash
+# Default speaker, CustomVoice model
+voicegenhub synthesize "Hello from a Kaggle GPU" \
+  --provider qwen-kaggle --voice Ryan --language en --output hello.wav
+
+# Same thing with the accelerator shortcut (t4 = nvidia-t4-x2, p100 = nvidia-p100)
+voicegenhub synthesize "Hello again" --provider qwen --gpu t4 --output hello2.wav
+```
+
+`qwen-kaggle` is a preset for the Qwen provider with Kaggle as its execution
+backend. VoiceGenHub supplies the Qwen runner template, while
+`kaggle-gpu-connector` handles deployment, queue retries, cancellation, and
+output download. Kaggle credentials stay local. Each synthesis request creates
+one remote kernel run, so batching many tiny segments is not recommended.
+
+#### Voice cloning on Kaggle
+
+Voice cloning works on Kaggle too. Supply a short reference WAV (3-10 seconds
+is recommended) with `--ref-audio`; VoiceGenHub embeds it as request data in the
+runner, so no dataset upload is needed. Kaggle caps notebook source at 1 MB,
+which is why short clips are required (roughly 3-10 seconds). A Qwen3-TTS
+**Base** model is required and is selected automatically when `--model` is
+omitted:
+
+```bash
+voicegenhub synthesize "This is my cloned voice speaking." \
+  --provider qwen-kaggle \
+  --generation-mode voice_clone \
+  --ref-audio /path/to/voice.wav \
+  --ref-text "optional transcript of the reference audio" \
+  --instruct "speak calmly and clearly" \
+  --language en --output cloned.wav
+```
+
+If you pass `--model` with a non-Base model in clone mode, the command stops
+before submitting and tells you to use
+`Qwen/Qwen3-TTS-12Hz-1.7B-Base`. If `--ref-audio` is missing, points to a file
+that does not exist, or the clip is too large to embed, you get an explicit
+error with the exact flag to add or change. `--ref-audio` also works with the
+local provider (the Chatterbox-style alias `--audio-prompt` is accepted too).
+Passing reference audio without `--generation-mode` automatically selects
+`voice_clone`.
+
+#### Qwen Kaggle flags
+
+| Flag | Meaning |
+|------|---------|
+| `--provider qwen-kaggle` | Use the Kaggle backend preset (or combine `--provider qwen --gpu t4\|p100`) |
+| `--gpu [p100\|t4]` | Shortcut for the Kaggle backend; `t4` maps to `nvidia-t4-x2`, `p100` to `nvidia-p100` |
+| `--local` (alias `--cpu`) | Force local execution, e.g. to override the `qwen-kaggle` preset. A local GPU is still used when available |
+| `--generation-mode` (alias `--mode`) | `custom_voice` (default), `voice_design`, or `voice_clone` |
+| `--model`, `-m` | Model ID. Default on Kaggle: `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`; use a `Base` model for cloning or `VoiceDesign` for `--generation-mode voice_design` |
+| `--voice`, `-v` | Speaker name for CustomVoice (e.g. `Ryan`, `Serena`); ignored in clone mode |
+| `--instruct` | Style/emotion instruction; forwarded to the runner in CustomVoice, VoiceDesign, and clone modes |
+| `--ref-audio` | Reference WAV for voice cloning (local or Kaggle) |
+| `--ref-text` | Optional transcript of the reference audio |
+| `--seed` | Random seed (default 42) |
+| `--temperature` | Sampling temperature (default 0.7) |
+
+The runner uses `float16` by default. Set `VOICEGENHUB_QWEN_KERNEL_ID`
+(default `yourname/voicegenhub-qwen`) and optionally
+`VOICEGENHUB_QWEN_KERNEL_IDS` for extra notebook IDs. Use
+`VOICEGENHUB_KAGGLE_ACCELERATOR` to change the default accelerator and
+`VOICEGENHUB_QWEN_KAGGLE_DTYPE` to change the remote dtype.
 
 ### Qwen 3 TTS
 
@@ -284,6 +363,12 @@ poetry install --with qwen
  - `speaker`: Speaker name for CustomVoice mode
  - `instruct`: Emotion/style instruction (for CustomVoice) or voice description (for VoiceDesign)
  - `temperature`, `top_p`, `top_k`, `repetition_penalty`, `max_new_tokens`: Advanced sampling parameters
+  - `seed`: Pin the random seed for reproducible output (CLI `--seed`, default 42)
+
+CLI equivalents: `--model`, `--generation-mode` (alias `--mode`),
+`--instruct`, `--ref-audio`, `--ref-text`, `--seed`, and `--temperature`.
+Use `--provider qwen-kaggle` or `--gpu p100|t4` for the Kaggle backend; see
+the Qwen Kaggle flags table above.
 
 ### Bark
 
@@ -333,6 +418,7 @@ poetry run voicegenhub voices --language en --provider bark
 poetry run voicegenhub voices --language en --provider edge
 poetry run voicegenhub voices --language en --provider kokoro
 poetry run voicegenhub voices --language en --provider elevenlabs
+poetry run voicegenhub voices --language en --provider qwen
 ```
 
 ## Batch Processing with Concurrency Control

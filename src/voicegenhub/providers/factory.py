@@ -63,6 +63,12 @@ class ProviderFactory:
                 self._qwen_provider_class = QwenTTSProvider
             except ImportError as e:
                 logger.debug(f"Qwen provider discovery failed: {e}")
+        elif provider_id == "qwen-kaggle":
+            try:
+                from .qwen import QwenTTSProvider
+                self._qwen_provider_class = QwenTTSProvider
+            except ImportError as e:
+                logger.debug(f"Qwen provider discovery failed: {e}")
 
     async def create_provider(
         self, provider_id: str, config: Optional[Dict[str, Any]] = None
@@ -149,10 +155,24 @@ class ProviderFactory:
             await provider.initialize()
             return provider
 
+        elif provider_id == "qwen-kaggle":
+            if self._qwen_provider_class is None:
+                raise TTSError(
+                    "Kaggle Qwen provider is unavailable. Install VoiceGenHub with its kaggle extra."
+                )
+            provider_config = dict(config or {})
+            provider_config["backend"] = "kaggle"
+            provider = self._qwen_provider_class(
+                name=provider_id, config=provider_config
+            )
+            await provider.initialize()
+            return provider
+
         else:
             raise TTSError(
                 f"Unsupported provider: '{provider_id}'. "
-                "Available: edge, kokoro, elevenlabs, bark, chatterbox, chatterbox-kaggle, qwen"
+                "Available: edge, kokoro, elevenlabs, bark, chatterbox, "
+                "chatterbox-kaggle, qwen, qwen-kaggle"
             )
 
     @staticmethod

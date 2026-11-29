@@ -72,6 +72,8 @@ class VoiceGenHub:
                 providers.append("chatterbox-kaggle")
         if provider_factory._qwen_provider_class:
             providers.append("qwen")
+            if provider_factory.kaggle_backend_available():
+                providers.append("qwen-kaggle")
 
         return providers
 

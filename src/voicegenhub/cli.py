@@ -10,7 +10,7 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import click
 
@@ -45,12 +45,23 @@ def _process_single(
     instruct: Optional[str] = None,
     ref_audio: Optional[str] = None,
     ref_text: Optional[str] = None,
+    extra_params: Optional[Dict[str, Any]] = None,
 ):
     """Process a single text with effects support."""
     try:
         # Initialize TTS
         tts = VoiceGenHub(provider=provider)
         asyncio.run(tts.initialize())
+
+        generation_kwargs = dict(
+            exaggeration=exaggeration,
+            cfg_weight=cfg_weight,
+            audio_prompt_path=audio_prompt_path,
+            instruct=instruct,
+            ref_audio=ref_audio,
+            ref_text=ref_text,
+        )
+        generation_kwargs.update(extra_params or {})
 
         # Generate audio
         response = asyncio.run(tts.generate(
@@ -60,12 +71,7 @@ def _process_single(
             audio_format=AudioFormat(audio_format),
             speed=speed,
             pitch=pitch,
-            exaggeration=exaggeration,
-            cfg_weight=cfg_weight,
-            audio_prompt_path=audio_prompt_path,
-            instruct=instruct,
-            ref_audio=ref_audio,
-            ref_text=ref_text,
+            **generation_kwargs,
         ))
 
         output_path = Path(output).resolve() if output else Path(".") / f"voicegenhub_output.{audio_format}"
@@ -159,6 +165,7 @@ def _process_batch(
     instruct: Optional[str] = None,
     ref_audio: Optional[str] = None,
     ref_text: Optional[str] = None,
+    extra_params: Optional[Dict[str, Any]] = None,
 ):
     """Process multiple texts concurrently with provider-specific limits.
 
@@ -215,6 +222,15 @@ def _process_batch(
         try:
             # Run async generation in thread
             async def generate():
+                generation_kwargs = dict(
+                    exaggeration=exaggeration,
+                    cfg_weight=cfg_weight,
+                    audio_prompt_path=audio_prompt_path,
+                    instruct=instruct,
+                    ref_audio=ref_audio,
+                    ref_text=ref_text,
+                )
+                generation_kwargs.update(extra_params or {})
                 return await shared_tts.generate(
                     text=text,
                     voice=voice,
@@ -222,12 +238,7 @@ def _process_batch(
                     audio_format=AudioFormat(audio_format),
                     speed=speed,
                     pitch=pitch,
-                    exaggeration=exaggeration,
-                    cfg_weight=cfg_weight,
-                    audio_prompt_path=audio_prompt_path,
-                    instruct=instruct,
-                    ref_audio=ref_audio,
-                    ref_text=ref_text,
+                    **generation_kwargs,
                 )
 
             response = asyncio.run(generate())
@@ -255,6 +266,7 @@ def _process_batch(
                     instruct=instruct,
                     ref_audio=ref_audio,
                     ref_text=ref_text,
+                    extra_params=extra_params,
                 )
             else:
                 # Save output directly
@@ -313,6 +325,18 @@ def cli():
     "--pitch", type=float, default=1.0, help="Speech pitch (0.5-2.0, default 1.0)"
 )
 @click.option("--provider", "-p", help="TTS provider")
+@click.option(
+    "--gpu",
+    type=click.Choice(["p100", "t4"]),
+    help="Run Qwen 3 TTS on a Kaggle GPU (uses the qwen-kaggle backend)",
+)
+@click.option(
+    "--local",
+    "--cpu",
+    "local",
+    is_flag=True,
+    help="Run locally instead of on Kaggle (alias: --cpu; a local GPU is still used if available)",
+)
 @click.option(
     "--lowpass",
     type=int,
@@ -377,24 +401,52 @@ def cli():
 )
 @click.option(
     "--ref-audio",
-    type=click.Path(exists=True),
-    help="Qwen 3 TTS: Reference audio for voice cloning",
+    type=click.Path(),
+    help="Qwen 3 TTS: existing reference WAV for voice cloning (local or Kaggle, 3-10 seconds)",
 )
 @click.option(
     "--ref-text",
     type=str,
-    help="Qwen 3 TTS: Reference text for voice cloning",
+    help="Qwen 3 TTS: transcript of --ref-audio (optional, improves cloning)",
+)
+@click.option(
+    "--model",
+    "-m",
+    type=str,
+    help="Qwen 3 TTS: model ID (a Base model is required for voice cloning)",
+)
+@click.option(
+    "--generation-mode",
+    "--mode",
+    "mode",
+    type=click.Choice(["custom_voice", "voice_design", "voice_clone"]),
+    help="Qwen 3 TTS: generation mode (default: custom_voice; alias: --mode)",
+)
+@click.option(
+    "--seed",
+    type=int,
+    default=42,
+    show_default=True,
+    help="Qwen 3 TTS: random seed for reproducible generation",
+)
+@click.option(
+    "--temperature",
+    type=float,
+    default=0.7,
+    show_default=True,
+    help="Qwen 3 TTS: sampling temperature (lower = more stable, higher = expressive)",
 )
 def synthesize(
     texts, voice, language, output, format, rate, pitch, provider,
-    lowpass, normalize, distortion, noise, reverb, pitch_shift,
+    gpu, local, lowpass, normalize, distortion, noise, reverb, pitch_shift,
     exaggeration, cfg_weight, audio_prompt, turbo, multilingual,
-    instruct, ref_audio, ref_text
+    instruct, ref_audio, ref_text, model, mode, seed, temperature
 ):
-    """Generate speech from text(s)."""
+    """Generate speech from text(s). Use --gpu p100|t4 for Qwen Kaggle GPU runs."""
     # Validate provider immediately
     supported_providers = [
-        "edge", "kokoro", "elevenlabs", "bark", "chatterbox", "chatterbox-kaggle", "qwen"
+        "edge", "kokoro", "elevenlabs", "bark", "chatterbox", "chatterbox-kaggle",
+        "qwen", "qwen-kaggle"
     ]
     if provider and provider not in supported_providers:
         click.echo(
@@ -402,6 +454,37 @@ def synthesize(
             err=True,
         )
         sys.exit(1)
+
+    # The --gpu flag is a convenience alias for the qwen-kaggle backend preset.
+    if gpu:
+        if local:
+            click.echo("Error: --gpu and --local (--cpu) are mutually exclusive", err=True)
+            sys.exit(1)
+        if provider not in (None, "qwen"):
+            click.echo(
+                f"Error: --gpu is only supported by the qwen provider, not '{provider}'. "
+                "Use --provider chatterbox-kaggle for Chatterbox GPU runs.",
+                err=True,
+            )
+            sys.exit(1)
+        provider = "qwen-kaggle"
+    elif local and provider == "qwen-kaggle":
+        provider = "qwen"
+
+    # Qwen-specific request options. Values flow through extra_params so both
+    # the local provider and the Kaggle runner receive the same settings.
+    qwen_params: Dict[str, Any] = {}
+    if provider in {"qwen", "qwen-kaggle"}:
+        qwen_params["seed"] = seed
+        qwen_params["temperature"] = temperature
+        if model:
+            qwen_params["model_name_or_path"] = model
+        if mode:
+            qwen_params["generation_mode"] = mode
+        if gpu:
+            qwen_params["accelerator"] = (
+                "nvidia-p100" if gpu == "p100" else "nvidia-t4-x2"
+            )
 
     # Chatterbox specific model flags validation
     if provider == "chatterbox":
@@ -452,6 +535,7 @@ def synthesize(
             instruct=instruct,
             ref_audio=ref_audio,
             ref_text=ref_text,
+            extra_params=qwen_params,
         )
     else:
         # Single text processing (original behavior)
@@ -476,6 +560,7 @@ def synthesize(
             instruct=instruct,
             ref_audio=ref_audio,
             ref_text=ref_text,
+            extra_params=qwen_params,
         )
 
 
@@ -492,7 +577,10 @@ def synthesize(
 def voices(language: Optional[str], format: str, provider: str):
     """List available voices."""
     # Validate provider immediately
-    supported_providers = ["edge", "kokoro", "elevenlabs", "bark", "chatterbox", "chatterbox-kaggle"]
+    supported_providers = [
+        "edge", "kokoro", "elevenlabs", "bark", "chatterbox", "chatterbox-kaggle",
+        "qwen", "qwen-kaggle"
+    ]
     if provider and provider not in supported_providers:
         click.echo(
             f"Error: Unsupported provider '{provider}'. Supported providers: {', '.join(supported_providers)}",
