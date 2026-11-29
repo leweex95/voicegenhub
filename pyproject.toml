@@ -42,6 +42,7 @@ bark = "*"
 qwen-tts = "^0.1.1"
 
 [tool.poetry.group.test.dependencies]
+aiohttp = "^3.11.0"
 pytest = "^9.0.0"
 pytest-asyncio = "^1.3.0"
 pytest-mock = "^3.10.0"
