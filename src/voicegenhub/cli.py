@@ -394,7 +394,7 @@ def synthesize(
     """Generate speech from text(s)."""
     # Validate provider immediately
     supported_providers = [
-        "edge", "kokoro", "elevenlabs", "bark", "chatterbox", "qwen"
+        "edge", "kokoro", "elevenlabs", "bark", "chatterbox", "chatterbox-kaggle", "qwen"
     ]
     if provider and provider not in supported_providers:
         click.echo(
@@ -492,7 +492,7 @@ def synthesize(
 def voices(language: Optional[str], format: str, provider: str):
     """List available voices."""
     # Validate provider immediately
-    supported_providers = ["edge", "kokoro", "elevenlabs", "bark", "chatterbox"]
+    supported_providers = ["edge", "kokoro", "elevenlabs", "bark", "chatterbox", "chatterbox-kaggle"]
     if provider and provider not in supported_providers:
         click.echo(
             f"Error: Unsupported provider '{provider}'. Supported providers: {', '.join(supported_providers)}",

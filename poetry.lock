@@ -2275,7 +2275,7 @@ urllib3 = ">=1.15.1"
 
 [[package]]
 name = "kaggle-gpu-connector"
-version = "0.2.1"
+version = "0.3.0"
 description = "Stand-alone connector for Kaggle GPU jobs and output management."
 optional = true
 python-versions = "^3.11"
@@ -2292,8 +2292,8 @@ pyyaml = "^6.0"
 [package.source]
 type = "git"
 url = "https://github.com/leweex95/kaggle-gpu-connector.git"
-reference = "HEAD"
-resolved_reference = "55c0c990bb0fa3a451574b184b181db0abf17ba6"
+reference = "ac23691"
+resolved_reference = "ac236912a4b5ec2a2adeb56e7bd8da6001f6cd3e"
 
 [[package]]
 name = "kagglesdk"
@@ -7161,4 +7161,4 @@ voice-cloning = ["torchcodec"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "5e10fcf1446cd6925c2c6da8bb1d4ab2c0417c8d5a9657b33d2b59df5132522d"
+content-hash = "e456b551f0fbb707316f92358fed526f03b570e7067dde92069d2c484c10ec31"

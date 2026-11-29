@@ -1,79 +1,187 @@
-import asyncio
 import ast
+import asyncio
 import io
 import json
+import subprocess
+import wave
 from pathlib import Path
 from types import SimpleNamespace
-import wave
 
 import pytest
 
-from voicegenhub.providers.base import TTSRequest, TTSError
-from voicegenhub.providers.chatterbox_kaggle import (
-    KaggleChatterboxProvider,
-    _embed_request_payload,
-    _kaggle_cli_env,
-    _select_available_kernel,
-    _wait_for_kernel,
-)
+from voicegenhub.providers.base import AudioFormat, TTSRequest, TTSError
+from voicegenhub.providers.chatterbox import ChatterboxProvider, _embed_request_payload
+from voicegenhub.providers.factory import ProviderFactory
 
 
-def test_kaggle_provider_returns_remote_audio_without_local_model(monkeypatch):
-    provider = KaggleChatterboxProvider()
+def _wav_bytes(duration: float = 0.1, sample_rate: int = 24000) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(sample_rate)
+        audio.writeframes(b"\0\0" * int(sample_rate * duration))
+    return buffer.getvalue()
+
+
+def test_kaggle_backend_returns_remote_audio_without_local_model(monkeypatch):
+    import kaggle_connector
+
+    provider = ChatterboxProvider(config={"backend": "kaggle"})
     provider._initialized = True
+    calls = {}
 
-    def fake_run_remote(request):
-        assert request.text == "hello"
-        buffer = io.BytesIO()
-        with wave.open(buffer, "wb") as audio:
-            audio.setnchannels(1)
-            audio.setsampwidth(2)
-            audio.setframerate(24000)
-            audio.writeframes(b"\0\0" * 2400)
-        return buffer.getvalue(), 24000
+    def fake_run_python(_manager, source, **kwargs):
+        calls["source"] = source
+        calls["kwargs"] = kwargs
+        return _wav_bytes()
 
-    monkeypatch.setattr(provider, "_run_remote", fake_run_remote)
-    response = asyncio.run(provider.synthesize(TTSRequest(text="hello", voice_id="chatterbox-en")))
+    monkeypatch.setattr(
+        kaggle_connector, "get_kaggle_username", lambda: "user", raising=False
+    )
+    monkeypatch.setattr(
+        kaggle_connector.JobManager, "run_python", fake_run_python, raising=False
+    )
+
+    response = asyncio.run(
+        provider.synthesize(TTSRequest(text="hello", voice_id="chatterbox-default"))
+    )
 
     assert response.audio_data.startswith(b"RIFF")
     assert response.sample_rate == 24000
     assert response.duration == pytest.approx(0.1)
     assert response.metadata["execution"] == "kaggle"
+    assert calls["kwargs"]["kernel_ids"] == ["user/voicegenhub-chatterbox"]
+    assert calls["kwargs"]["output_file"] == "voicegenhub_output.wav"
+    assert '"text": "hello"' in calls["source"]
 
 
-def test_kaggle_provider_rejects_unsupported_language_before_submission(monkeypatch):
-    provider = KaggleChatterboxProvider()
+def test_kaggle_backend_uses_connector_run_python_contract(monkeypatch):
+    import kaggle_connector
+    import kaggle_connector.jobs as connector_jobs
+
+    def fake_cli(args, timeout=30, input_text=None, env=None):
+        stdout = ""
+        if args[:2] == ["kernels", "status"]:
+            stdout = 'user/kernel has status "KernelWorkerStatus.COMPLETE"'
+        elif args[:2] == ["kernels", "output"]:
+            destination = Path(args[args.index("-p") + 1])
+            (destination / "voicegenhub_output.wav").write_bytes(_wav_bytes())
+        elif args[:2] != ["kernels", "push"]:
+            pytest.fail(f"unexpected Kaggle CLI call: {args}")
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(kaggle_connector, "get_kaggle_username", lambda: "user")
+    monkeypatch.setattr(connector_jobs, "get_kaggle_username", lambda: "user")
+    monkeypatch.setattr(connector_jobs, "run_kaggle_cli", fake_cli)
+
+    provider = ChatterboxProvider(config={"backend": "kaggle"})
     provider._initialized = True
-    monkeypatch.setattr(provider, "_run_remote", lambda request: pytest.fail("must not submit"))
+    response = asyncio.run(
+        provider.synthesize(
+            TTSRequest(text="hello", voice_id="chatterbox-default")
+        )
+    )
+
+    assert response.audio_data.startswith(b"RIFF")
+    assert response.sample_rate == 24000
+    assert response.duration == pytest.approx(0.1)
+
+
+def test_kaggle_backend_rejects_unsupported_language_before_submission(monkeypatch):
+    import kaggle_connector
+
+    provider = ChatterboxProvider(config={"backend": "kaggle"})
+    provider._initialized = True
+    monkeypatch.setattr(
+        kaggle_connector, "get_kaggle_username", lambda: "user", raising=False
+    )
+    monkeypatch.setattr(
+        kaggle_connector.JobManager,
+        "run_python",
+        lambda *_args, **_kwargs: pytest.fail("must not submit"),
+        raising=False,
+    )
 
     with pytest.raises(TTSError, match="does not support language"):
-        asyncio.run(provider.synthesize(
-            TTSRequest(text="hello", voice_id="chatterbox-hu", language="hu")
-        ))
+        asyncio.run(
+            provider.synthesize(
+                TTSRequest(text="hello", voice_id="chatterbox-hu", language="hu")
+            )
+        )
 
 
-def test_kaggle_provider_rejects_unimplemented_voice_cloning(monkeypatch):
-    provider = KaggleChatterboxProvider()
+def test_kaggle_backend_rejects_unimplemented_voice_cloning(monkeypatch):
+    import kaggle_connector
+
+    provider = ChatterboxProvider(config={"backend": "kaggle"})
     provider._initialized = True
-    monkeypatch.setattr(provider, "_run_remote", lambda request: pytest.fail("must not submit"))
+    monkeypatch.setattr(
+        kaggle_connector, "get_kaggle_username", lambda: "user", raising=False
+    )
+    monkeypatch.setattr(
+        kaggle_connector.JobManager,
+        "run_python",
+        lambda *_args, **_kwargs: pytest.fail("must not submit"),
+        raising=False,
+    )
 
     with pytest.raises(TTSError, match="not yet supported on Kaggle"):
-        asyncio.run(provider.synthesize(
-            TTSRequest(
-                text="hello", voice_id="chatterbox-en",
-                extra_params={"audio_prompt_path": "voice.wav"},
+        asyncio.run(
+            provider.synthesize(
+                TTSRequest(
+                    text="hello",
+                    voice_id="chatterbox-default",
+                    extra_params={"audio_prompt_path": "voice.wav"},
+                )
             )
-        ))
+        )
+
+
+def test_kaggle_backend_capabilities_match_remote_runner():
+    provider = ChatterboxProvider(config={"backend": "kaggle"})
+
+    capabilities = asyncio.run(provider.get_capabilities())
+
+    assert capabilities.supports_speed_control is False
+    assert capabilities.supported_formats == [AudioFormat.WAV]
+    assert capabilities.supported_sample_rates == [24000]
+
+
+def test_chatterbox_kaggle_preset_uses_chatterbox_provider(monkeypatch):
+    async def fake_initialize(_self):
+        _self._initialized = True
+
+    monkeypatch.setattr(ChatterboxProvider, "initialize", fake_initialize)
+    factory = ProviderFactory()
+    asyncio.run(factory.discover_provider("chatterbox-kaggle"))
+
+    provider = asyncio.run(factory.create_provider("chatterbox-kaggle"))
+
+    assert isinstance(provider, ChatterboxProvider)
+    assert provider.backend == "kaggle"
+    assert provider.name == "chatterbox-kaggle"
+
+
+def test_provider_directory_contains_no_kaggle_specific_modules():
+    provider_dir = Path(__file__).parents[1] / "src/voicegenhub/providers"
+    module_names = {path.name for path in provider_dir.glob("*.py")}
+
+    assert not any("kaggle" in name for name in module_names)
 
 
 def test_kaggle_runner_embeds_request_payload_for_upload():
-    runner_code = 'import json\nREQUEST_JSON = None\nrequest = json.loads(REQUEST_JSON)\n'
+    runner_code = "import json\nREQUEST_JSON = None\nrequest = json.loads(REQUEST_JSON)\n"
     embedded = _embed_request_payload(runner_code, {"text": "hello", "cfg_weight": 0.5})
     tree = ast.parse(embedded)
     assignment = next(
-        node for node in tree.body
+        node
+        for node in tree.body
         if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "REQUEST_JSON" for target in node.targets)
+        and any(
+            isinstance(target, ast.Name) and target.id == "REQUEST_JSON"
+            for target in node.targets
+        )
     )
 
     assert json.loads(ast.literal_eval(assignment.value)) == {
@@ -82,80 +190,17 @@ def test_kaggle_runner_embeds_request_payload_for_upload():
     }
 
 
-def test_kaggle_kernel_pool_skips_queued_notebook():
-    statuses = {
-        "user/first": "kernelworkerstatus.queued",
-        "user/second": "kernelworkerstatus.complete",
-    }
-
-    selected = _select_available_kernel(
-        ["user/first", "user/second"], statuses.__getitem__
-    )
-
-    assert selected == "user/second"
-
-
-def test_kaggle_kernel_pool_rejects_when_both_notebooks_are_active():
-    statuses = {
-        "user/first": "kernelworkerstatus.queued",
-        "user/second": "kernelworkerstatus.running",
-    }
-
-    with pytest.raises(TTSError, match="All configured Kaggle.*no new run was submitted"):
-        _select_available_kernel(["user/first", "user/second"], statuses.__getitem__)
-
-
-def test_kaggle_kernel_pool_fails_closed_when_status_is_unknown():
-    with pytest.raises(TTSError, match="user/first: unknown"):
-        _select_available_kernel(["user/first"], lambda _kernel_id: "unknown")
-
-
-def test_kaggle_waits_through_long_queue_until_kernel_completes():
-    # The kernel stays queued for 615 seconds, beyond the previous 10-minute timeout.
-    statuses = ["kernelworkerstatus.queued"] * 41 + ["kernelworkerstatus.complete"]
-    elapsed = [0]
-
-    class Job:
-        def get_status(self):
-            return statuses.pop(0)
-
-    def sleep(seconds):
-        elapsed[0] += seconds
-
-    status = _wait_for_kernel(
-        Job(), 15, sleep=sleep, clock=lambda: elapsed[0]
-    )
-
-    assert status == "kernelworkerstatus.complete"
-    assert elapsed[0] == 41 * 15
-    assert statuses == []
-
-
-def test_kaggle_wait_stops_on_unknown_status():
-    class Job:
-        def get_status(self):
-            return "kernelworkerstatus.unexpected"
-
-    with pytest.raises(TTSError, match="unknown status"):
-        _wait_for_kernel(Job(), 15, sleep=lambda _seconds: None, clock=lambda: 0)
-
-
-def test_kaggle_wait_stops_when_kernel_is_cancelled():
-    class Job:
-        def get_status(self):
-            return "kernelworkerstatus.cancel_acknowledged"
-
-    with pytest.raises(TTSError, match="was cancelled"):
-        _wait_for_kernel(Job(), 15, sleep=lambda _seconds: None, clock=lambda: 0)
-
-
 def test_kaggle_runner_switches_sdpa_to_eager_before_inference():
-    runner_path = Path(__file__).parents[1] / "src/voicegenhub/providers/kaggle_runner.py"
+    runner_path = (
+        Path(__file__).parents[1]
+        / "src/voicegenhub/runners/chatterbox_kaggle.py"
+    )
     tree = ast.parse(runner_path.read_text(encoding="utf-8"))
     transformer_config = SimpleNamespace(_attn_implementation="sdpa")
 
     switch = next(
-        node for node in ast.walk(tree)
+        node
+        for node in ast.walk(tree)
         if isinstance(node, ast.If)
         and isinstance(node.test, ast.Compare)
         and any(
@@ -164,13 +209,9 @@ def test_kaggle_runner_switches_sdpa_to_eager_before_inference():
         )
     )
     namespace = {"transformer_config": transformer_config, "getattr": getattr}
-    exec(compile(ast.Module(body=[switch], type_ignores=[]), str(runner_path), "exec"), namespace)
+    exec(
+        compile(ast.Module(body=[switch], type_ignores=[]), str(runner_path), "exec"),
+        namespace,
+    )
 
     assert transformer_config._attn_implementation == "eager"
-
-
-def test_kaggle_cli_subprocesses_force_utf8():
-    env = _kaggle_cli_env()
-
-    assert env["PYTHONUTF8"] == "1"
-    assert env["PYTHONIOENCODING"] == "utf-8"

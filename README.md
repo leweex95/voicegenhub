@@ -101,19 +101,24 @@ pip install 'voicegenhub[kaggle]'
 # In a source checkout, use: poetry install -E kaggle
 # Configure ~/.kaggle/kaggle.json (or Kaggle's supported environment variables)
 voicegenhub synthesize "Hello from a Kaggle GPU" \
-  --provider chatterbox-kaggle --voice chatterbox-en --output hello.wav
+  --provider chatterbox-kaggle --voice chatterbox-default --output hello.wav
 ```
 
-The provider uploads a temporary request, runs Chatterbox on Kaggle, and
-downloads the resulting WAV. Kaggle credentials remain local. Each synthesis
-request creates a remote kernel run, so avoid using it for many tiny segments;
+`chatterbox-kaggle` is a preset for the Chatterbox provider with Kaggle as its
+execution backend. VoiceGenHub supplies the Chatterbox runner template, while
+`kaggle-gpu-connector` handles deployment, queue retries, cancellation, and
+output download. Kaggle credentials remain local. Each synthesis request creates
+a remote kernel run, so avoid using it for many tiny segments;
 batching support and voice cloning on Kaggle are not implemented yet. Set
 `VOICEGENHUB_KAGGLE_ACCELERATOR` (default `nvidia-t4-x2`) to select another
 accelerator supported by your Kaggle account. To use up to two separate Kaggle
 batch slots, configure distinct notebook IDs as a comma-separated list, for
 example `VOICEGENHUB_KAGGLE_KERNEL_IDS=yourname/voicegenhub-chatterbox-2`; the
 provider skips IDs whose latest run is queued or running. The default notebook
-remains `yourname/voicegenhub-chatterbox`.
+remains `yourname/voicegenhub-chatterbox`. A new run that stays queued for five
+minutes is cancelled and redeployed, up to three attempts; once it is running,
+it is allowed to finish normally.
+
 ### Qwen 3 TTS
 
 ```bash

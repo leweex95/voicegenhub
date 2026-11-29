@@ -1,4 +1,9 @@
-"""Small self-contained script uploaded with a VoiceGenHub Kaggle job."""
+"""Self-contained Chatterbox inference script uploaded to Kaggle.
+
+Generic deployment, polling, cancellation, and output download are handled by
+``kaggle-gpu-connector``. This template only installs the model runtime and
+performs provider-specific inference.
+"""
 
 import json
 import subprocess
@@ -6,6 +11,10 @@ import sys
 
 # Kaggle's base image has CUDA-enabled PyTorch; install the same Chatterbox fork
 # used by VoiceGenHub without replacing the platform's CUDA PyTorch build.
+print("[voicegenhub] Installing runtime dependencies", flush=True)
+subprocess.check_call([
+    sys.executable, "-m", "pip", "install", "--quiet", "soundfile",
+])
 print("[voicegenhub] Installing Chatterbox", flush=True)
 subprocess.check_call([
     sys.executable, "-m", "pip", "install", "--quiet",
@@ -13,9 +22,9 @@ subprocess.check_call([
 ])
 print("[voicegenhub] Chatterbox install finished; importing runtime", flush=True)
 
-import torch
-import soundfile as sf
-from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+import torch  # noqa: E402
+import soundfile as sf  # noqa: E402
+from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # noqa: E402
 
 REQUEST_JSON = None  # Replaced with the per-request payload before Kaggle upload.
 request = json.loads(REQUEST_JSON)

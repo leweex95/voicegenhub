@@ -17,7 +17,6 @@ class ProviderFactory:
         self._elevenlabs_provider_class = None
         self._bark_provider_class = None
         self._chatterbox_provider_class = None
-        self._chatterbox_kaggle_provider_class = None
         self._qwen_provider_class = None
 
     async def discover_provider(self, provider_id: str) -> None:
@@ -54,10 +53,10 @@ class ProviderFactory:
                 logger.debug(f"Chatterbox provider discovery failed: {e}")
         elif provider_id == "chatterbox-kaggle":
             try:
-                from .chatterbox_kaggle import KaggleChatterboxProvider
-                self._chatterbox_kaggle_provider_class = KaggleChatterboxProvider
+                from .chatterbox import ChatterboxProvider
+                self._chatterbox_provider_class = ChatterboxProvider
             except ImportError as e:
-                logger.debug(f"Kaggle Chatterbox provider discovery failed: {e}")
+                logger.debug(f"Chatterbox provider discovery failed: {e}")
         elif provider_id == "qwen":
             try:
                 from .qwen import QwenTTSProvider
@@ -128,11 +127,15 @@ class ProviderFactory:
             return provider
 
         elif provider_id == "chatterbox-kaggle":
-            if self._chatterbox_kaggle_provider_class is None:
+            if self._chatterbox_provider_class is None:
                 raise TTSError(
                     "Kaggle Chatterbox provider is unavailable. Install VoiceGenHub with its kaggle extra."
                 )
-            provider = self._chatterbox_kaggle_provider_class(name=provider_id, config=config)
+            provider_config = dict(config or {})
+            provider_config["backend"] = "kaggle"
+            provider = self._chatterbox_provider_class(
+                name=provider_id, config=provider_config
+            )
             await provider.initialize()
             return provider
 
@@ -151,6 +154,15 @@ class ProviderFactory:
                 f"Unsupported provider: '{provider_id}'. "
                 "Available: edge, kokoro, elevenlabs, bark, chatterbox, chatterbox-kaggle, qwen"
             )
+
+    @staticmethod
+    def kaggle_backend_available() -> bool:
+        """Return whether the optional Kaggle execution backend is installed."""
+        try:
+            import kaggle_connector  # noqa: F401
+            return True
+        except ImportError:
+            return False
 
 
 # Global provider factory instance
