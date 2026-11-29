@@ -1,5 +1,6 @@
 """Chatterbox TTS Provider - MIT Licensed, Multilingual, Emotion Control."""
 
+import json
 import logging
 import os
 import struct
@@ -7,12 +8,14 @@ import subprocess
 import sys
 import tempfile
 import warnings
+import wave
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..utils.logger import get_logger
 from .base import (
+    AudioFormat,
     ProviderCapabilities,
     TTSError,
     TTSProvider,
@@ -62,6 +65,14 @@ logging.warning = _patched_warning
 
 
 logger = get_logger(__name__)
+
+
+def _embed_request_payload(runner_code: str, payload: Dict[str, Any]) -> str:
+    """Embed a request in a remote runner template before upload."""
+    marker = "REQUEST_JSON = None"
+    if marker not in runner_code:
+        raise TTSError("Chatterbox remote runner is missing its request payload marker")
+    return runner_code.replace(marker, "REQUEST_JSON = " + repr(json.dumps(payload)), 1)
 
 
 def _patch_cuda_on_cpu():
@@ -234,6 +245,14 @@ class ChatterboxProvider(TTSProvider):
         self.device = "cpu"
         self._voices_cache = []
         self.watermarker = None
+        self.backend = str(
+            self.config.get("backend")
+            or os.getenv("VOICEGENHUB_CHATTERBOX_BACKEND", "local")
+        ).lower()
+        if self.backend not in {"local", "kaggle"}:
+            raise TTSError(
+                f"Unsupported Chatterbox backend '{self.backend}'. Use 'local' or 'kaggle'."
+            )
 
     @property
     def provider_id(self) -> str:
@@ -252,6 +271,10 @@ class ChatterboxProvider(TTSProvider):
 
     async def initialize(self):
         """Initialize the Chatterbox TTS provider."""
+        if self.backend == "kaggle":
+            self._initialize_kaggle_backend()
+            return
+
         try:
             logger.info("Initializing Chatterbox TTS provider...")
 
@@ -320,6 +343,21 @@ class ChatterboxProvider(TTSProvider):
         except Exception as e:
             logger.error(f"Failed to initialize Chatterbox: {str(e)}")
             raise TTSError(f"Chatterbox initialization failed: {str(e)}")
+
+    def _initialize_kaggle_backend(self) -> None:
+        """Validate the optional remote execution backend without loading Torch."""
+        try:
+            from kaggle_connector import get_kaggle_username  # noqa: F401
+        except ImportError as exc:
+            raise TTSError(
+                "Kaggle support is optional. Install VoiceGenHub with its kaggle extra."
+            ) from exc
+        try:
+            get_kaggle_username()
+        except Exception as exc:
+            raise TTSError(f"Kaggle credentials are not configured: {exc}") from exc
+        self._initialized = True
+        logger.info("Chatterbox Kaggle backend initialized")
 
     def _load_model(self, model_type: str):
         """Lazy-load a specific Chatterbox model.
@@ -754,20 +792,100 @@ class ChatterboxProvider(TTSProvider):
 
     async def get_capabilities(self) -> ProviderCapabilities:
         """Get Chatterbox provider capabilities."""
+        remote = self.backend == "kaggle"
         return ProviderCapabilities(
             supports_ssml=False,
             supports_emotions=True,  # Exaggeration/intensity control
             supports_styles=False,
-            supports_speed_control=True,  # Enabled via ffmpeg post-processing
+            supports_speed_control=not remote,
             supports_pitch_control=False,
-            supports_voice_cloning=True,  # Zero-shot voice cloning with audio prompts
+            supports_voice_cloning=not remote,
             supported_languages=self.get_supported_languages(),
             max_text_length=1000,
+            supported_formats=[AudioFormat.WAV] if remote else [AudioFormat.MP3],
+            supported_sample_rates=[24000] if remote else [22050],
+        )
+
+    async def _synthesize_kaggle(self, request: TTSRequest) -> TTSResponse:
+        """Adapt a Chatterbox request to the generic Kaggle connector API."""
+        import asyncio
+
+        from kaggle_connector import JobManager, get_kaggle_username
+
+        if request.extra_params.get("audio_prompt_path"):
+            raise TTSError("Voice cloning via audio_prompt_path is not yet supported on Kaggle")
+        language = (request.language or "en").split("-")[0].lower()
+        if language not in self.get_supported_languages():
+            raise TTSError(f"Chatterbox does not support language '{language}'")
+
+        username = get_kaggle_username()
+        default_kernel_id = self.config.get("kernel_id") or os.getenv(
+            "VOICEGENHUB_KAGGLE_KERNEL_ID", f"{username}/voicegenhub-chatterbox"
+        )
+        configured_kernel_ids = self.config.get("kernel_ids") or os.getenv(
+            "VOICEGENHUB_KAGGLE_KERNEL_IDS", ""
+        )
+        if isinstance(configured_kernel_ids, str):
+            configured_kernel_ids = configured_kernel_ids.split(",")
+        kernel_ids = list(dict.fromkeys(
+            [default_kernel_id]
+            + [kernel_id.strip() for kernel_id in configured_kernel_ids if kernel_id.strip()]
+        ))
+        payload = {
+            "text": request.text,
+            "voice": request.voice_id,
+            "language": request.language,
+            "exaggeration": request.extra_params.get("exaggeration", 0.5),
+            "cfg_weight": request.extra_params.get("cfg_weight", 0.5),
+        }
+        runner_path = Path(__file__).parents[1] / "runners" / "chatterbox_kaggle.py"
+        runner_code = _embed_request_payload(
+            runner_path.read_text(encoding="utf-8"), payload
+        )
+        audio = await asyncio.to_thread(
+            JobManager().run_python,
+            runner_code,
+            kernel_ids=kernel_ids,
+            output_file="voicegenhub_output.wav",
+            accelerator=self.config.get("accelerator") or os.getenv(
+                "VOICEGENHUB_KAGGLE_ACCELERATOR", "nvidia-t4-x2"
+            ),
+            queued_timeout_seconds=max(
+                60, int(self.config.get("queued_timeout_seconds", 300))
+            ),
+            max_attempts=max(1, int(self.config.get("max_queued_attempts", 3))),
+            poll_interval_seconds=max(
+                1, int(self.config.get("poll_interval_seconds", 15))
+            ),
+        )
+        try:
+            with wave.open(BytesIO(audio), "rb") as wav_file:
+                rate = wav_file.getframerate()
+                duration = wav_file.getnframes() / rate
+        except (wave.Error, EOFError) as exc:
+            raise TTSError(f"Kaggle returned invalid WAV audio: {exc}") from exc
+        return TTSResponse(
+            audio_data=audio,
+            format=AudioFormat.WAV,
+            sample_rate=rate,
+            duration=duration,
+            voice_used=request.voice_id,
+            metadata={
+                "execution": "kaggle",
+                "accelerator": self.config.get("accelerator") or os.getenv(
+                    "VOICEGENHUB_KAGGLE_ACCELERATOR", "nvidia-t4-x2"
+                ),
+            },
         )
 
     async def synthesize(self, request: TTSRequest) -> TTSResponse:
         """Synthesize speech using Chatterbox."""
         try:
+            if self.backend == "kaggle":
+                if not self._initialized:
+                    await self.initialize()
+                return await self._synthesize_kaggle(request)
+
             # Validate language for English-only voices
             if request.voice_id in ["chatterbox-default", "chatterbox-turbo"]:
                 target_lang = request.language or "en"
