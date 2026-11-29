@@ -16,17 +16,20 @@ To use certain providers, you need to install their respective dependencies:
 # Kokoro TTS (Lightweight, self-hosted)
 pip install voicegenhub[kokoro]
 
-# Bark TTS (High Quality, MIT)
-pip install voicegenhub[bark]
+# Bark TTS (High Quality, MIT): installed via the poetry bark dependency group
+poetry install --with bark
 
 # Chatterbox TTS (High Quality, MIT)
-pip install chatterbox-tts
+pip install 'voicegenhub[chatterbox]'
 
-# Qwen 3 TTS (State-of-the-Art, Apache 2.0)
-pip install voicegenhub[qwen]
+# Qwen 3 TTS (State-of-the-Art, Apache 2.0): installed via the poetry qwen group
+poetry install --with qwen
 
-# ElevenLabs TTS (Commercial)
-pip install elevenlabs
+# ElevenLabs TTS (Commercial): installed via the poetry elevenlabs group
+poetry install --with elevenlabs
+
+# Kaggle GPU backend for Chatterbox and Qwen
+pip install 'voicegenhub[kaggle]'
 ```
 
 ---
