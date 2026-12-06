@@ -29,7 +29,7 @@ jobs:
       - name: Check package consistency
         run: python -m pip check
       - name: Verify logging
-        run: python -m pytest -q tests/test_structlog_compatibility.py
+        run: python -m pytest --noconftest -q tests/test_structlog_compatibility.py
       - name: Verify VoiceDetectHub coexistence
         if: matrix.structlog == '24.4.0'
         run: |
