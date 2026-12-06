@@ -569,7 +569,17 @@ class QwenTTSProvider(TTSProvider):
                 provider=self.provider_id,
             ) from e
 
-    async def _synthesize_kaggle(self, request: TTSRequest) -> TTSResponse:
+    async def synthesize_segments(self, request: TTSRequest, texts: List[str]) -> List[TTSResponse]:
+        """Generate a homogeneous custom-voice batch on a single Kaggle job."""
+        if self.backend != "kaggle" or self._resolve_mode(request) != "custom_voice":
+            raise TTSError("Segment batching requires the Qwen Kaggle custom-voice backend")
+        if not 1 <= len(texts) <= 8 or any(not isinstance(t, str) or not t.strip() or len(t) > 5000 for t in texts):
+            raise ValueError("Provide 1–8 nonempty segments of at most 5000 characters")
+        if not self._initialized:
+            await self.initialize()
+        return await self._synthesize_kaggle(request, texts=texts)
+
+    async def _synthesize_kaggle(self, request: TTSRequest, *, texts: Optional[List[str]] = None) -> TTSResponse | List[TTSResponse]:
         """Adapt a Qwen request to the generic Kaggle connector API."""
         import asyncio
 
@@ -660,42 +670,57 @@ class QwenTTSProvider(TTSProvider):
         accelerator = params.get("accelerator") or self.config.get("accelerator") or os.getenv(
             "VOICEGENHUB_KAGGLE_ACCELERATOR", "nvidia-t4-x2"
         )
-        audio = await asyncio.to_thread(
-            JobManager().run_python,
-            runner_code,
+        manager = JobManager()
+        job_options = dict(
             kernel_ids=kernel_ids,
-            output_file="voicegenhub_output.wav",
             accelerator=accelerator,
-            queued_timeout_seconds=max(
-                60, int(self.config.get("queued_timeout_seconds", 300))
-            ),
+            queued_timeout_seconds=max(60, int(self.config.get("queued_timeout_seconds", 300))),
             max_attempts=max(1, int(self.config.get("max_queued_attempts", 3))),
-            poll_interval_seconds=max(
-                1, int(self.config.get("poll_interval_seconds", 15))
-            ),
+            poll_interval_seconds=max(1, int(self.config.get("poll_interval_seconds", 15))),
         )
-        try:
-            with wave.open(BytesIO(audio), "rb") as wav_file:
-                rate = wav_file.getframerate()
-                duration = wav_file.getnframes() / rate
-        except (wave.Error, EOFError) as exc:
-            raise TTSError(f"Kaggle returned invalid WAV audio: {exc}") from exc
+        if texts is None:
+            audio = await asyncio.to_thread(
+                manager.run_python, runner_code, output_file="voicegenhub_output.wav", **job_options
+            )
+        else:
+            # The connector owns transport, ordering, checksums and job lifecycle.
+            batch_config = {key: value for key, value in payload.items() if key != "text"}
+            worker = (runner_path.parent / "qwen_batch_worker.py").read_text(encoding="utf-8")
+            worker = "CONFIG_JSON = " + repr(json.dumps(batch_config)) + "\n" + worker
+            segments, manifest = await asyncio.to_thread(
+                manager.run_batch, worker, texts, **job_options
+            )
+            if len(segments) != len(texts):
+                raise TTSError("Kaggle returned an incomplete segment batch")
 
-        return TTSResponse(
-            audio_data=audio,
-            format=AudioFormat.WAV,
-            sample_rate=rate,
-            duration=duration,
-            voice_used=request.voice_id,
-            metadata={
-                "provider": self.provider_id,
-                "execution": "kaggle",
-                "model": payload["model"],
-                "generation_mode": mode,
-                "language": language,
-                "accelerator": accelerator,
-            },
-        )
+        def response(wav: bytes) -> TTSResponse:
+            try:
+                with wave.open(BytesIO(wav), "rb") as wav_file:
+                    rate = wav_file.getframerate()
+                    duration = wav_file.getnframes() / rate
+                    if duration <= 0:
+                        raise ValueError("Empty segment")
+            except (wave.Error, EOFError, ValueError) as exc:
+                raise TTSError(f"Kaggle returned invalid WAV audio: {exc}") from exc
+            return TTSResponse(
+                audio_data=wav,
+                format=AudioFormat.WAV,
+                sample_rate=rate,
+                duration=duration,
+                voice_used=request.voice_id,
+                metadata={
+                    "provider": self.provider_id,
+                    "execution": "kaggle",
+                    "model": payload["model"],
+                    "generation_mode": mode,
+                    "language": language,
+                    "accelerator": accelerator,
+                },
+            )
+
+        if texts is None:
+            return response(audio)
+        return [response(wav) for wav in segments]
 
     async def get_capabilities(self) -> ProviderCapabilities:
         """Get provider capabilities for the active backend."""
