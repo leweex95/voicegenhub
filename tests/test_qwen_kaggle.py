@@ -364,3 +364,49 @@ def test_cli_local_alias_switches_preset_to_local_provider(tmp_path):
 
     assert result.exit_code == 0, result.output
     mock_tts_class.assert_called_once_with(provider="qwen")
+
+
+def test_kaggle_batch_submits_once_and_preserves_order(monkeypatch):
+    from zipfile import ZipFile
+
+    calls = []
+    def fake_run_python(_manager, source, **kwargs):
+        calls.append(kwargs)
+        assert '"texts": ["first", "second"]' in source
+        assert '"voice": "Ryan"' in source
+        assert '"model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"' in source
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("segment-001.wav", _wav_bytes(0.2))
+            archive.writestr("segment-000.wav", _wav_bytes(0.1))
+        return buffer.getvalue()
+
+    _stub_connector(monkeypatch, fake_run_python)
+    results = asyncio.run(_make_provider().synthesize_segments(
+        TTSRequest(text="first", voice_id="Ryan", language="en"), ["first", "second"]
+    ))
+    assert len(calls) == 1
+    assert calls[0]["output_file"] == "voicegenhub_segments.zip"
+    assert [r.duration for r in results] == pytest.approx([0.1, 0.2])
+    assert [r.voice_used for r in results] == ["Ryan", "Ryan"]
+
+
+def test_kaggle_batch_rejects_missing_segment(monkeypatch):
+    from zipfile import ZipFile
+
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("segment-000.wav", _wav_bytes())
+    _stub_connector(monkeypatch, lambda *_a, **_kw: buffer.getvalue())
+    with pytest.raises(TTSError, match="incomplete"):
+        asyncio.run(_make_provider().synthesize_segments(
+            TTSRequest(text="first", voice_id="Ryan"), ["first", "second"]
+        ))
+
+
+def test_kaggle_batch_rejects_invalid_input_before_submission(monkeypatch):
+    _stub_connector(monkeypatch, lambda *_a, **_kw: pytest.fail("must not submit"))
+    with pytest.raises(ValueError):
+        asyncio.run(_make_provider().synthesize_segments(
+            TTSRequest(text="first", voice_id="Ryan"), ["first", ""]
+        ))
