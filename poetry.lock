@@ -2280,8 +2280,8 @@ pyyaml = "^6.0"
 [package.source]
 type = "git"
 url = "https://github.com/leweex95/kaggle-gpu-connector.git"
-reference = "db07d9f"
-resolved_reference = "db07d9fd570aaa121f62cee1a7a767a887e44537"
+reference = "2f9790cffff2182af0a83a7893b19b3bfbbe7389"
+resolved_reference = "2f9790cffff2182af0a83a7893b19b3bfbbe7389"
 
 [[package]]
 name = "kagglesdk"
@@ -7132,4 +7132,4 @@ voice-cloning = ["torchcodec"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "839b96563e72fd8fe8a0d903904ef3dde34193b25bcfe8fa929a2c27c5c4694d"
+content-hash = "ff1649ba816f3be9f438cd89aad2270d4b93c11c289ed8dc435ed967e4de3012"

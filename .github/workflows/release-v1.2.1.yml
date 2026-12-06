@@ -1,0 +1,45 @@
+name: Publish VoiceGenHub 1.2.1
+on:
+  push:
+    branches: [master]
+    paths: [pyproject.toml, src/voicegenhub/__init__.py, .github/workflows/release-v1.2.1.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: voicegenhub-release-1.2.1
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Validate release version, lock and shared dependency
+        run: |
+          python -m pip install poetry
+          poetry check --lock
+          python -m pip install . pytest "structlog==24.4.0" "voicedetecthub @ git+https://github.com/leweex95/voicedetecthub.git@2bfa49f391225ce3fd20ff2a58ca61654c5a17f1"
+          python -m pip check
+          python -c "import importlib.metadata as m, voicegenhub; assert m.version('voicegenhub') == voicegenhub.__version__ == '1.2.1'"
+          python -m pytest --noconftest -q tests/test_structlog_compatibility.py
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish authorized patch release if not already present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.2.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; no changes made."
+            exit 0
+          fi
+          gh release create v1.2.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VoiceGenHub 1.2.1" --notes "Compatibility patch: support structlog >=23.2,<25, including co-installation with VoiceDetectHub. Tested logging processors and dependency consistency. Does not include the experimental Qwen batching API."
