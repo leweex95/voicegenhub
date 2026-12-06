@@ -8,7 +8,6 @@ import warnings
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from zipfile import BadZipFile, ZipFile
 
 from ..utils.logger import get_logger
 from .base import (
@@ -610,8 +609,6 @@ class QwenTTSProvider(TTSProvider):
             "generation_mode": mode,
             "seed": params.get("seed", 42),
         }
-        if texts is not None:
-            payload["texts"] = texts
         for key in _REMOTE_GENERATION_KEYS:
             if params.get(key) is not None:
                 payload[key] = params[key]
@@ -673,20 +670,29 @@ class QwenTTSProvider(TTSProvider):
         accelerator = params.get("accelerator") or self.config.get("accelerator") or os.getenv(
             "VOICEGENHUB_KAGGLE_ACCELERATOR", "nvidia-t4-x2"
         )
-        audio = await asyncio.to_thread(
-            JobManager().run_python,
-            runner_code,
+        manager = JobManager()
+        job_options = dict(
             kernel_ids=kernel_ids,
-            output_file="voicegenhub_segments.zip" if texts is not None else "voicegenhub_output.wav",
             accelerator=accelerator,
-            queued_timeout_seconds=max(
-                60, int(self.config.get("queued_timeout_seconds", 300))
-            ),
+            queued_timeout_seconds=max(60, int(self.config.get("queued_timeout_seconds", 300))),
             max_attempts=max(1, int(self.config.get("max_queued_attempts", 3))),
-            poll_interval_seconds=max(
-                1, int(self.config.get("poll_interval_seconds", 15))
-            ),
+            poll_interval_seconds=max(1, int(self.config.get("poll_interval_seconds", 15))),
         )
+        if texts is None:
+            audio = await asyncio.to_thread(
+                manager.run_python, runner_code, output_file="voicegenhub_output.wav", **job_options
+            )
+        else:
+            # The connector owns transport, ordering, checksums and job lifecycle.
+            batch_config = {key: value for key, value in payload.items() if key != "text"}
+            worker = (runner_path.parent / "qwen_batch_worker.py").read_text(encoding="utf-8")
+            worker = "CONFIG_JSON = " + repr(json.dumps(batch_config)) + "\n" + worker
+            segments, manifest = await asyncio.to_thread(
+                manager.run_batch, worker, texts, **job_options
+            )
+            if len(segments) != len(texts):
+                raise TTSError("Kaggle returned an incomplete segment batch")
+
         def response(wav: bytes) -> TTSResponse:
             try:
                 with wave.open(BytesIO(wav), "rb") as wav_file:
@@ -714,14 +720,7 @@ class QwenTTSProvider(TTSProvider):
 
         if texts is None:
             return response(audio)
-        names = [f"segment-{i:03d}.wav" for i in range(len(texts))]
-        try:
-            with ZipFile(BytesIO(audio)) as archive:
-                if sorted(archive.namelist()) != names:
-                    raise TTSError("Kaggle returned an incomplete or unexpected segment archive")
-                return [response(archive.read(name)) for name in names]
-        except (BadZipFile, EOFError, RuntimeError) as exc:
-            raise TTSError("Kaggle returned an invalid segment archive") from exc
+        return [response(wav) for wav in segments]
 
     async def get_capabilities(self) -> ProviderCapabilities:
         """Get provider capabilities for the active backend."""

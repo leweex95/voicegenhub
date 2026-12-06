@@ -23,7 +23,7 @@ torchaudio = {version = ">=2.6.0", optional = true}
 librosa = {version = ">=0.11.0", optional = true}
 torchcodec = {version = "^0.9.1", optional = true}
 kaggle = {version = ">=1.7.4.5,<2.0.0.0", optional = true}
-kaggle-gpu-connector = {git = "https://github.com/leweex95/kaggle-gpu-connector.git", rev = "db07d9f", optional = true}
+kaggle-gpu-connector = {git = "https://github.com/leweex95/kaggle-gpu-connector.git", rev = "2f9790cffff2182af0a83a7893b19b3bfbbe7389", optional = true}
 
 [tool.poetry.extras]
 edge = ["edge-tts"]
@@ -44,7 +44,7 @@ qwen-tts = "^0.1.1"
 [tool.poetry.group.test.dependencies]
 aiohttp = "^3.11.0"
 edge-tts = "^7.2.0"
-kaggle-gpu-connector = {git = "https://github.com/leweex95/kaggle-gpu-connector.git", rev = "db07d9f"}
+kaggle-gpu-connector = {git = "https://github.com/leweex95/kaggle-gpu-connector.git", rev = "2f9790cffff2182af0a83a7893b19b3bfbbe7389"}
 pytest = "^9.0.0"
 pytest-asyncio = "^1.3.0"
 pytest-mock = "^3.10.0"

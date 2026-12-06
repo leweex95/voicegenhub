@@ -95,86 +95,56 @@ if mode == "voice_clone":
             "--ref-audio path/to/voice.wav."
         )
 
-# Batch only homogeneous custom-voice requests. Reset the random seed for each
-# independent segment, matching the single-request inference contract.
-if "texts" in request:
-    from io import BytesIO
-    from zipfile import ZipFile, ZIP_STORED
+print("[voicegenhub] Model loaded; generating audio", flush=True)
 
-    texts = request["texts"]
-    if mode != "custom_voice" or not isinstance(texts, list) or not 1 <= len(texts) <= 8:
-        raise ValueError("Invalid custom-voice segment batch")
-    if any(not isinstance(text, str) or not text.strip() or len(text) > 5000 for text in texts):
-        raise ValueError("Invalid segment text")
-    with ZipFile("voicegenhub_segments.zip", "w", compression=ZIP_STORED) as archive:
-        for index, text in enumerate(texts):
-            torch.manual_seed(seed)
-            torch.cuda.manual_seed_all(seed)
-            kwargs = dict(
-                text=text, speaker=request.get("voice") or "Ryan",
-                language=request.get("language") or "english",
-                non_streaming_mode=True, **generate_kwargs,
-            )
-            if request.get("instruct"):
-                kwargs["instruct"] = request["instruct"]
-            wavs, rate = model.generate_custom_voice(**kwargs)
-            if len(wavs) != 1 or len(wavs[0]) == 0:
-                raise RuntimeError("Unexpected segment audio")
-            buffer = BytesIO()
-            sf.write(buffer, wavs[0], rate, format="WAV")
-            archive.writestr(f"segment-{index:03d}.wav", buffer.getvalue())
-            print(f"[voicegenhub] Finished segment {index + 1}/{len(texts)}", flush=True)
-else:
-    print("[voicegenhub] Model loaded; generating audio", flush=True)
-
-    language = request.get("language") or "english"
-    instruct = request.get("instruct") or ""
-    if mode == "voice_design":
-        if not instruct:
-            raise RuntimeError("VoiceDesign generation requires an instruct string")
-        wavs, sample_rate = model.generate_voice_design(
-            text=request["text"],
-            instruct=instruct,
-            language=language,
-            non_streaming_mode=True,
-            **generate_kwargs,
-        )
-    elif mode == "voice_clone":
-        clone_kwargs = dict(
-            text=request["text"],
-            language=language,
-            ref_audio=ref_audio_path,
-            x_vector_only_mode=bool(request.get("x_vector_only_mode", False)),
-            # The default simulates streaming and never terminates for a single
-            # non-streaming call, which produces runaway audio.
-            non_streaming_mode=True,
-            **generate_kwargs,
-        )
-        ref_text = (request.get("ref_text") or "").rstrip(". ").rstrip("…").rstrip(".")
-        if ref_text:
-            clone_kwargs["ref_text"] = ref_text
-        if instruct:
-            clone_kwargs["instruct"] = instruct
-        try:
+language = request.get("language") or "english"
+instruct = request.get("instruct") or ""
+if mode == "voice_design":
+    if not instruct:
+        raise RuntimeError("VoiceDesign generation requires an instruct string")
+    wavs, sample_rate = model.generate_voice_design(
+        text=request["text"],
+        instruct=instruct,
+        language=language,
+        non_streaming_mode=True,
+        **generate_kwargs,
+    )
+elif mode == "voice_clone":
+    clone_kwargs = dict(
+        text=request["text"],
+        language=language,
+        ref_audio=ref_audio_path,
+        x_vector_only_mode=bool(request.get("x_vector_only_mode", False)),
+        # The default simulates streaming and never terminates for a single
+        # non-streaming call, which produces runaway audio.
+        non_streaming_mode=True,
+        **generate_kwargs,
+    )
+    ref_text = (request.get("ref_text") or "").rstrip(". ").rstrip("…").rstrip(".")
+    if ref_text:
+        clone_kwargs["ref_text"] = ref_text
+    if instruct:
+        clone_kwargs["instruct"] = instruct
+    try:
+        wavs, sample_rate = model.generate_voice_clone(**clone_kwargs)
+    except TypeError as exc:
+        if "instruct" in str(exc) and "instruct" in clone_kwargs:
+            print(f"[voicegenhub] instruct unsupported in clone mode: {exc}", flush=True)
+            del clone_kwargs["instruct"]
             wavs, sample_rate = model.generate_voice_clone(**clone_kwargs)
-        except TypeError as exc:
-            if "instruct" in str(exc) and "instruct" in clone_kwargs:
-                print(f"[voicegenhub] instruct unsupported in clone mode: {exc}", flush=True)
-                del clone_kwargs["instruct"]
-                wavs, sample_rate = model.generate_voice_clone(**clone_kwargs)
-            else:
-                raise
-    else:
-        custom_kwargs = dict(
-            text=request["text"],
-            speaker=request.get("voice") or "Ryan",
-            language=language,
-            non_streaming_mode=True,
-            **generate_kwargs,
-        )
-        if instruct:
-            custom_kwargs["instruct"] = instruct
-        wavs, sample_rate = model.generate_custom_voice(**custom_kwargs)
+        else:
+            raise
+else:
+    custom_kwargs = dict(
+        text=request["text"],
+        speaker=request.get("voice") or "Ryan",
+        language=language,
+        non_streaming_mode=True,
+        **generate_kwargs,
+    )
+    if instruct:
+        custom_kwargs["instruct"] = instruct
+    wavs, sample_rate = model.generate_custom_voice(**custom_kwargs)
 
-    sf.write("voicegenhub_output.wav", wavs[0], sample_rate)
-    print(f"[voicegenhub] Wrote WAV at {sample_rate} Hz", flush=True)
+sf.write("voicegenhub_output.wav", wavs[0], sample_rate)
+print(f"[voicegenhub] Wrote WAV at {sample_rate} Hz", flush=True)
