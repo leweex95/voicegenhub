@@ -20,6 +20,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Verify committed Poetry lock
+        run: |
+          python -m pip install poetry
+          poetry check --lock
       - name: Install VoiceGenHub and test dependencies
         run: python -m pip install . pytest pytest-asyncio "structlog==${{ matrix.structlog }}"
       - name: Check package consistency
