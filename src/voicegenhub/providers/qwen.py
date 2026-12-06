@@ -8,6 +8,7 @@ import warnings
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zipfile import BadZipFile, ZipFile
 
 from ..utils.logger import get_logger
 from .base import (
@@ -569,7 +570,17 @@ class QwenTTSProvider(TTSProvider):
                 provider=self.provider_id,
             ) from e
 
-    async def _synthesize_kaggle(self, request: TTSRequest) -> TTSResponse:
+    async def synthesize_segments(self, request: TTSRequest, texts: List[str]) -> List[TTSResponse]:
+        """Generate a homogeneous custom-voice batch on a single Kaggle job."""
+        if self.backend != "kaggle" or self._resolve_mode(request) != "custom_voice":
+            raise TTSError("Segment batching requires the Qwen Kaggle custom-voice backend")
+        if not 1 <= len(texts) <= 8 or any(not isinstance(t, str) or not t.strip() or len(t) > 5000 for t in texts):
+            raise ValueError("Provide 1–8 nonempty segments of at most 5000 characters")
+        if not self._initialized:
+            await self.initialize()
+        return await self._synthesize_kaggle(request, texts=texts)
+
+    async def _synthesize_kaggle(self, request: TTSRequest, *, texts: Optional[List[str]] = None) -> TTSResponse | List[TTSResponse]:
         """Adapt a Qwen request to the generic Kaggle connector API."""
         import asyncio
 
@@ -599,6 +610,8 @@ class QwenTTSProvider(TTSProvider):
             "generation_mode": mode,
             "seed": params.get("seed", 42),
         }
+        if texts is not None:
+            payload["texts"] = texts
         for key in _REMOTE_GENERATION_KEYS:
             if params.get(key) is not None:
                 payload[key] = params[key]
@@ -664,7 +677,7 @@ class QwenTTSProvider(TTSProvider):
             JobManager().run_python,
             runner_code,
             kernel_ids=kernel_ids,
-            output_file="voicegenhub_output.wav",
+            output_file="voicegenhub_segments.zip" if texts is not None else "voicegenhub_output.wav",
             accelerator=accelerator,
             queued_timeout_seconds=max(
                 60, int(self.config.get("queued_timeout_seconds", 300))
@@ -674,28 +687,41 @@ class QwenTTSProvider(TTSProvider):
                 1, int(self.config.get("poll_interval_seconds", 15))
             ),
         )
-        try:
-            with wave.open(BytesIO(audio), "rb") as wav_file:
-                rate = wav_file.getframerate()
-                duration = wav_file.getnframes() / rate
-        except (wave.Error, EOFError) as exc:
-            raise TTSError(f"Kaggle returned invalid WAV audio: {exc}") from exc
+        def response(wav: bytes) -> TTSResponse:
+            try:
+                with wave.open(BytesIO(wav), "rb") as wav_file:
+                    rate = wav_file.getframerate()
+                    duration = wav_file.getnframes() / rate
+                    if duration <= 0:
+                        raise ValueError("Empty segment")
+            except (wave.Error, EOFError, ValueError) as exc:
+                raise TTSError(f"Kaggle returned invalid WAV audio: {exc}") from exc
+            return TTSResponse(
+                audio_data=wav,
+                format=AudioFormat.WAV,
+                sample_rate=rate,
+                duration=duration,
+                voice_used=request.voice_id,
+                metadata={
+                    "provider": self.provider_id,
+                    "execution": "kaggle",
+                    "model": payload["model"],
+                    "generation_mode": mode,
+                    "language": language,
+                    "accelerator": accelerator,
+                },
+            )
 
-        return TTSResponse(
-            audio_data=audio,
-            format=AudioFormat.WAV,
-            sample_rate=rate,
-            duration=duration,
-            voice_used=request.voice_id,
-            metadata={
-                "provider": self.provider_id,
-                "execution": "kaggle",
-                "model": payload["model"],
-                "generation_mode": mode,
-                "language": language,
-                "accelerator": accelerator,
-            },
-        )
+        if texts is None:
+            return response(audio)
+        names = [f"segment-{i:03d}.wav" for i in range(len(texts))]
+        try:
+            with ZipFile(BytesIO(audio)) as archive:
+                if sorted(archive.namelist()) != names:
+                    raise TTSError("Kaggle returned an incomplete or unexpected segment archive")
+                return [response(archive.read(name)) for name in names]
+        except (BadZipFile, EOFError, RuntimeError) as exc:
+            raise TTSError("Kaggle returned an invalid segment archive") from exc
 
     async def get_capabilities(self) -> ProviderCapabilities:
         """Get provider capabilities for the active backend."""
