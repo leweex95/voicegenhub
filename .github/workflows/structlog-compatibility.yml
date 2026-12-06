@@ -25,7 +25,7 @@ jobs:
           python -m pip install poetry
           poetry check --lock
       - name: Install VoiceGenHub and test dependencies
-        run: python -m pip install . pytest pytest-asyncio aiohttp pytest-mock "structlog==${{ matrix.structlog }}"
+        run: python -m pip install ".[edge]" pytest pytest-asyncio aiohttp pytest-mock "structlog==${{ matrix.structlog }}"
       - name: Check package consistency
         run: python -m pip check
       - name: Verify logging
