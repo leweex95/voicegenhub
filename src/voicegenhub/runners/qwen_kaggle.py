@@ -95,6 +95,37 @@ if mode == "voice_clone":
             "--ref-audio path/to/voice.wav."
         )
 
+# Batch only homogeneous custom-voice requests. Reset the random seed for each
+# independent segment, matching the single-request inference contract.
+if "texts" in request:
+    from io import BytesIO
+    from zipfile import ZipFile, ZIP_STORED
+
+    texts = request["texts"]
+    if mode != "custom_voice" or not isinstance(texts, list) or not 1 <= len(texts) <= 8:
+        raise ValueError("Invalid custom-voice segment batch")
+    if any(not isinstance(text, str) or not text.strip() or len(text) > 5000 for text in texts):
+        raise ValueError("Invalid segment text")
+    with ZipFile("voicegenhub_segments.zip", "w", compression=ZIP_STORED) as archive:
+        for index, text in enumerate(texts):
+            torch.manual_seed(seed)
+            torch.cuda.manual_seed_all(seed)
+            kwargs = dict(
+                text=text, speaker=request.get("voice") or "Ryan",
+                language=request.get("language") or "english",
+                non_streaming_mode=True, **generate_kwargs,
+            )
+            if request.get("instruct"):
+                kwargs["instruct"] = request["instruct"]
+            wavs, rate = model.generate_custom_voice(**kwargs)
+            if len(wavs) != 1 or len(wavs[0]) == 0:
+                raise RuntimeError("Unexpected segment audio")
+            buffer = BytesIO()
+            sf.write(buffer, wavs[0], rate, format="WAV")
+            archive.writestr(f"segment-{index:03d}.wav", buffer.getvalue())
+            print(f"[voicegenhub] Finished segment {index + 1}/{len(texts)}", flush=True)
+    sys.exit(0)
+
 print("[voicegenhub] Model loaded; generating audio", flush=True)
 
 language = request.get("language") or "english"
