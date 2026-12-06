@@ -33,6 +33,6 @@ jobs:
       - name: Verify VoiceDetectHub coexistence
         if: matrix.structlog == '24.4.0'
         run: |
-          python -m pip install "voicedetecthub @ git+https://github.com/leweex95/voicedetecthub.git@2bfa49f391225ce3fd20ff2a58ca61654c5a17f1" "structlog==24.4.0"
+          python -m pip install ".[kaggle]" "voicedetecthub[kaggle] @ git+https://github.com/leweex95/voicedetecthub.git@41fa76d47e00fbd4443617415ccb2f53d51b4bda" "structlog==24.4.0" six
           python -m pip check
-          python -c "import voicegenhub, voicedetecthub; from voicegenhub.utils.logger import get_logger; get_logger('compatibility').info('Shared logging environment ready')"
+          python -c "import voicegenhub, voicedetecthub; from kaggle_connector import JobManager; assert hasattr(JobManager, 'run_batch'); from voicegenhub.utils.logger import get_logger; get_logger('compatibility').info('Shared logging environment ready')"
