@@ -7132,4 +7132,4 @@ voice-cloning = ["torchcodec"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "839b96563e72fd8fe8a0d903904ef3dde34193b25bcfe8fa929a2c27c5c4694d"
+content-hash = "8ad78e60ec93e579aa4dacc3af37504bb03b4f1699f280c0c07302ec6944a81f"

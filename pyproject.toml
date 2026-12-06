@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "voicegenhub"
-version = "1.2.0"
+version = "1.2.1"
 description = "Simple Text-to-Speech library supporting multiple providers"
 authors = ["leweex95 <csibi.levente14@gmail.com>"]
 readme = "README.md"
@@ -9,7 +9,7 @@ packages = [{include = "voicegenhub", from = "src"}]
 [tool.poetry.dependencies]
 python = ">=3.11,<3.14"
 click = "^8.1.0"
-structlog = "^23.2.0"
+structlog = ">=23.2,<25"
 rich = "^13.7.0"
 pydantic = "^2.11.9"
 setuptools = {version = "^75.8.0", optional = true}
