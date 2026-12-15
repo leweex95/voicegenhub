@@ -1,6 +1,7 @@
 # Model-specific worker for kaggle_connector.JobManager.run_batch.
 # CONFIG_JSON is supplied as data by the provider.
 import json
+import gc
 import subprocess
 import sys
 from io import BytesIO
@@ -29,6 +30,30 @@ def initialize():
     return {"model": model, "torch": torch, "sf": sf, "config": config, "index": 0, "wavs": None}
 
 
+def _generate_native(model, torch, kwargs, texts):
+    # Recover only a genuine CUDA OOM; never reuse a poisoned CUDA context.
+    try:
+        waves, rate = model.generate_custom_voice(**dict(kwargs, text=texts))
+        if len(waves) != len(texts) or rate != 24000 or any(len(w) == 0 for w in waves):
+            raise RuntimeError("Unexpected native batch audio")
+        print(json.dumps({"event":"native_microbatch_completed","size":len(texts)}), flush=True)
+        return list(waves), rate
+    except Exception as exc:
+        oom = getattr(torch.cuda, "OutOfMemoryError", None)
+        if oom is None or not isinstance(exc, oom) or len(texts) == 1:
+            raise
+    # Leave the exception scope before collecting cached allocations.
+    gc.collect()
+    torch.cuda.empty_cache()
+    print(json.dumps({"event":"native_microbatch_oom_split","size":len(texts)}), flush=True)
+    mid = len(texts)//2
+    first, rate = _generate_native(model, torch, kwargs, texts[:mid])
+    second, rate2 = _generate_native(model, torch, kwargs, texts[mid:])
+    if rate != rate2:
+        raise RuntimeError("Inconsistent sample rate")
+    return first+second, rate
+
+
 def process_item(state, text):
     model, torch, sf, config = (state[k] for k in ("model", "torch", "sf", "config"))
     seed = int(config.get("seed", 42))
@@ -49,10 +74,11 @@ def process_item(state, text):
         if index >= len(texts) or text != texts[index]:
             raise RuntimeError("Native batch input ordering mismatch")
         if state["wavs"] is None:
-            kwargs["text"] = texts
-            wavs, rate = model.generate_custom_voice(**kwargs)
-            if len(wavs) != len(texts) or rate != 24000 or any(len(w) == 0 for w in wavs):
-                raise RuntimeError("Unexpected native batch audio")
+            wavs = []
+            size = config.get("native_microbatch", 4)
+            for start in range(0, len(texts), size):
+                chunk, rate = _generate_native(model, torch, kwargs, texts[start:start+size])
+                wavs.extend(chunk)
             state["wavs"], state["rate"] = wavs, rate
         samples, rate = state["wavs"][index], state["rate"]
         state["index"] += 1

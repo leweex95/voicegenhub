@@ -79,3 +79,32 @@ def test_engine_connector_worker_round_trip(monkeypatch, tmp_path, native):
         import io
         with wave.open(io.BytesIO(response.audio_data), "rb") as wav:
             assert wav.readframes(1) == len(text).to_bytes(2, "little")
+
+
+def test_native_microbatch_splits_only_cuda_oom():
+    from voicegenhub.runners.qwen_batch_worker import _generate_native
+    class OOM(RuntimeError): pass
+    calls=[]
+    clears=[]
+    class Model:
+        def generate_custom_voice(self, **kwargs):
+            texts=kwargs["text"]
+            calls.append(texts)
+            if len(texts)>2: raise OOM("simulated allocation failure")
+            return [[len(t)] for t in texts],24000
+    torch=SimpleNamespace(cuda=SimpleNamespace(OutOfMemoryError=OOM,empty_cache=lambda: clears.append(1)))
+    texts=["a","bb","ccc","dddd"]
+    waves,rate=_generate_native(Model(),torch,{},texts)
+    assert calls==[texts,texts[:2],texts[2:]]
+    assert waves==[[1],[2],[3],[4]] and rate==24000 and clears==[1]
+
+
+def test_native_microbatch_does_not_retry_other_errors():
+    from voicegenhub.runners.qwen_batch_worker import _generate_native
+    class OOM(RuntimeError): pass
+    class Model:
+        def generate_custom_voice(self, **kwargs):
+            raise RuntimeError("device-side assert triggered")
+    torch=SimpleNamespace(cuda=SimpleNamespace(OutOfMemoryError=OOM,empty_cache=lambda: pytest.fail("must not retry")))
+    with pytest.raises(RuntimeError,match="device-side assert"):
+        _generate_native(Model(),torch,{},["a","b"])

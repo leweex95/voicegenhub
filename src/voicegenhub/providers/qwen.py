@@ -693,7 +693,10 @@ class QwenTTSProvider(TTSProvider):
                 raise ValueError("Invalid batch inference configuration")
             if native_batch and len(texts) > 4:
                 raise ValueError("Native Qwen batching supports at most four segments")
-            batch_config.update(native_batch=native_batch, attention=attention)
+            microbatch = params.get("native_microbatch", 4)
+            if type(microbatch) is not int or not 1 <= microbatch <= 4:
+                raise ValueError("Invalid native microbatch size")
+            batch_config.update(native_batch=native_batch, attention=attention, native_microbatch=microbatch)
             if native_batch:
                 batch_config["texts"] = texts
             worker = (runner_path.parent / "qwen_batch_worker.py").read_text(encoding="utf-8")
@@ -727,7 +730,7 @@ class QwenTTSProvider(TTSProvider):
                     "language": language,
                     "accelerator": accelerator,
                     **({"batch_mode": "native" if native_batch else "sequential",
-                        "attention": attention, "batch_size": len(texts)} if texts is not None else {}),
+                        "attention": attention, "batch_size": len(texts), "requested_microbatch": microbatch} if texts is not None else {}),
                 },
             )
 
