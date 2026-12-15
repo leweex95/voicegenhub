@@ -13,6 +13,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11", "3.13"]
 
@@ -30,26 +31,59 @@ jobs:
       with:
         poetry-version: latest
 
-    - name: Regenerate lock file
-      run: poetry lock
+    - name: Validate committed lock file
+      run: poetry check --lock
 
-    - name: Install all dependencies
+    - name: Install core and test dependencies
       run: |
         poetry install --with test
+        poetry run python -c "import importlib.metadata as m; print('edge-tts:', m.version('edge-tts')); assert tuple(map(int,m.version('edge-tts').split('.')[:3])) >= (7,4,2)"
 
     - name: Run fast unit tests (no integration)
       run: |
         poetry run pytest tests/ -v -m "not integration" --cov=src/voicegenhub --cov-report=xml --cov-report=term-missing
 
     - name: Run integration tests
-      continue-on-error: true
       run: |
         poetry run pytest tests/ -v -m "integration" --cov=src/voicegenhub --cov-append --cov-report=xml --cov-report=term-missing
 
     - name: Upload coverage to Codecov
+      if: always()
       uses: codecov/codecov-action@v4
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         file: ./coverage.xml
         flags: unittests
         name: codecov-umbrella
+
+  optional-provider-integration:
+    name: Optional provider integration (${{ matrix.provider }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - provider: kokoro
+            test: tests/integration/test_provider_load.py::TestProviderLoading::test_kokoro_load
+          - provider: chatterbox
+            test: tests/integration/test_provider_load.py::TestProviderExecution::test_chatterbox_generate_smoke
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v4
+        with:
+          python-version: "3.11"
+      - uses: abatilo/actions-poetry@v2
+        with:
+          poetry-version: latest
+      - name: Install selected provider and test dependencies
+        run: |
+          poetry check --lock
+          poetry install --only main,test --extras "${{ matrix.provider }}"
+          poetry run python -c "import importlib; importlib.import_module('${{ matrix.provider }}')"
+      - name: Verify installed provider (no missing-dependency skips)
+        env:
+          VGH_REQUIRED_PROVIDER: ${{ matrix.provider }}
+        run: poetry run pytest -v -m integration "${{ matrix.test }}"

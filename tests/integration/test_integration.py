@@ -442,11 +442,8 @@ class TestErrorHandlingIntegration:
             audio_format=AudioFormat.MP3,
         )
 
-        try:
-            response = await provider.synthesize(request)
-            assert response.audio_data is not None
-        except Exception:
-            pass
+        response = await provider.synthesize(request)
+        assert response.audio_data
 
 
 class TestCLIIntegration:
