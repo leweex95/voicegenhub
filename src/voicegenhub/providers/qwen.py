@@ -685,6 +685,17 @@ class QwenTTSProvider(TTSProvider):
         else:
             # The connector owns transport, ordering, checksums and job lifecycle.
             batch_config = {key: value for key, value in payload.items() if key != "text"}
+            # Keep the existing sequential-reuse mode as the default. Native list
+            # generation is explicitly requested and bounded to four segments.
+            native_batch = params.get("native_batch", False)
+            attention = params.get("batch_attention", "eager")
+            if not isinstance(native_batch, bool) or attention not in {"eager", "sdpa"}:
+                raise ValueError("Invalid batch inference configuration")
+            if native_batch and len(texts) > 4:
+                raise ValueError("Native Qwen batching supports at most four segments")
+            batch_config.update(native_batch=native_batch, attention=attention)
+            if native_batch:
+                batch_config["texts"] = texts
             worker = (runner_path.parent / "qwen_batch_worker.py").read_text(encoding="utf-8")
             worker = "CONFIG_JSON = " + repr(json.dumps(batch_config)) + "\n" + worker
             segments, manifest = await asyncio.to_thread(
@@ -715,6 +726,8 @@ class QwenTTSProvider(TTSProvider):
                     "generation_mode": mode,
                     "language": language,
                     "accelerator": accelerator,
+                    **({"batch_mode": "native" if native_batch else "sequential",
+                        "attention": attention, "batch_size": len(texts)} if texts is not None else {}),
                 },
             )
 

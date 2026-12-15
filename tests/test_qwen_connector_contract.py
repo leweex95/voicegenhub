@@ -3,6 +3,7 @@ import asyncio
 import sys
 import subprocess
 import wave
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +11,8 @@ from kaggle_connector import JobManager
 from voicegenhub.core.engine import VoiceGenHub
 
 
-def test_engine_connector_worker_round_trip(monkeypatch, tmp_path):
+@pytest.mark.parametrize('native', [False, True])
+def test_engine_connector_worker_round_trip(monkeypatch, tmp_path, native):
     import kaggle_connector
 
     calls = []
@@ -33,7 +35,8 @@ def test_engine_connector_worker_round_trip(monkeypatch, tmp_path):
 
         def generate_custom_voice(self, **kwargs):
             generations.append(kwargs)
-            return [[len(kwargs["text"])] * 240], 24000
+            texts = kwargs["text"] if isinstance(kwargs["text"], list) else [kwargs["text"]]
+            return [[len(t)] * 240 for t in texts], 24000
 
     def write_wav(buffer, samples, rate, format):
         assert format == "WAV"
@@ -60,10 +63,12 @@ def test_engine_connector_worker_round_trip(monkeypatch, tmp_path):
     monkeypatch.setattr(JobManager, "run_python", local_transport)
     engine = VoiceGenHub(provider="qwen-kaggle")
     texts = ["first", "second longer"]
-    result = asyncio.run(engine.generate_segments(texts, voice="Ryan", language="en", seed=7))
+    result = asyncio.run(engine.generate_segments(texts, voice="Ryan", language="en", seed=7, native_batch=native, batch_attention="sdpa" if native else "eager"))
     assert len(calls) == len(loads) == len(installs) == 1
     assert calls[0]["output_file"] == "kaggle_batch_results.zip"
-    assert [g["text"] for g in generations] == texts
+    assert [g["text"] for g in generations] == ([texts] if native else texts)
+    assert loads[0][1]["attn_implementation"] == ("sdpa" if native else "eager")
+    assert all(r.metadata["batch_mode"] == ("native" if native else "sequential") for r in result)
     assert all(g["speaker"] == "Ryan" and g["language"] == "english" for g in generations)
     assert seeds == [7] * 6
     assert len(result) == 2

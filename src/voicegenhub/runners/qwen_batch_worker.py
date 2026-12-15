@@ -24,13 +24,13 @@ def initialize():
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     model = Qwen3TTSModel.from_pretrained(
-        config["model"], dtype=dtype, device_map="cuda:0", attn_implementation="eager"
+        config["model"], dtype=dtype, device_map="cuda:0", attn_implementation=config.get("attention", "eager")
     )
-    return model, torch, sf, config
+    return {"model": model, "torch": torch, "sf": sf, "config": config, "index": 0, "wavs": None}
 
 
 def process_item(state, text):
-    model, torch, sf, config = state
+    model, torch, sf, config = (state[k] for k in ("model", "torch", "sf", "config"))
     seed = int(config.get("seed", 42))
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
@@ -43,9 +43,24 @@ def process_item(state, text):
                   language=config.get("language") or "english", non_streaming_mode=True)
     if config.get("instruct"):
         kwargs["instruct"] = config["instruct"]
-    wavs, rate = model.generate_custom_voice(**kwargs)
-    if len(wavs) != 1 or len(wavs[0]) == 0:
-        raise RuntimeError("Unexpected segment audio")
+    if config.get("native_batch"):
+        texts = config["texts"]
+        index = state["index"]
+        if index >= len(texts) or text != texts[index]:
+            raise RuntimeError("Native batch input ordering mismatch")
+        if state["wavs"] is None:
+            kwargs["text"] = texts
+            wavs, rate = model.generate_custom_voice(**kwargs)
+            if len(wavs) != len(texts) or rate != 24000 or any(len(w) == 0 for w in wavs):
+                raise RuntimeError("Unexpected native batch audio")
+            state["wavs"], state["rate"] = wavs, rate
+        samples, rate = state["wavs"][index], state["rate"]
+        state["index"] += 1
+    else:
+        wavs, rate = model.generate_custom_voice(**kwargs)
+        if len(wavs) != 1 or len(wavs[0]) == 0 or rate != 24000:
+            raise RuntimeError("Unexpected segment audio")
+        samples = wavs[0]
     buffer = BytesIO()
-    sf.write(buffer, wavs[0], rate, format="WAV")
+    sf.write(buffer, samples, rate, format="WAV")
     return buffer.getvalue()
