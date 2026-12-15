@@ -43,6 +43,9 @@ jobs:
       run: |
         poetry run pytest tests/ -v -m "not integration" --cov=src/voicegenhub --cov-report=xml --cov-report=term-missing
 
+    - name: Install FFmpeg for audio effects
+      run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
     - name: Run integration tests
       run: |
         poetry run pytest tests/ -v -m "integration" --cov=src/voicegenhub --cov-append --cov-report=xml --cov-report=term-missing
@@ -81,7 +84,11 @@ jobs:
       - name: Install selected provider and test dependencies
         run: |
           poetry check --lock
-          poetry install --only main,test --extras "${{ matrix.provider }}"
+          for attempt in 1 2 3; do
+            if poetry install --only main,test --extras "${{ matrix.provider }}"; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
           poetry run python -c "import importlib; importlib.import_module('${{ matrix.provider }}')"
       - name: Verify installed provider (no missing-dependency skips)
         env:

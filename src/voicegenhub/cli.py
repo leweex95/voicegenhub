@@ -131,10 +131,9 @@ def _process_single(
                 logger.info(f"SUCCESS: Audio saved to: {output_path.absolute()}", path=str(output_path.absolute()))
             except subprocess.CalledProcessError as e:
                 logger.warning(f"Post-processing failed: {e.stderr.decode()}")
-                logger.info(f"Original audio saved to: {temp_path.absolute()}", path=str(temp_path.absolute()))
-            except FileNotFoundError:
-                logger.warning("FFmpeg not found. Install FFmpeg for post-processing.")
-                logger.info(f"Original audio saved to: {temp_path.absolute()}", path=str(temp_path.absolute()))
+                raise RuntimeError(f"Post-processing failed; original audio retained at {temp_path}") from e
+            except FileNotFoundError as e:
+                raise RuntimeError(f"FFmpeg unavailable; original audio retained at {temp_path}") from e
         else:
             logger.info(f"SUCCESS: Audio saved to: {output_path.absolute()}", path=str(output_path.absolute()))
 
