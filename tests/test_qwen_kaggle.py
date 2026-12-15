@@ -364,3 +364,46 @@ def test_cli_local_alias_switches_preset_to_local_provider(tmp_path):
 
     assert result.exit_code == 0, result.output
     mock_tts_class.assert_called_once_with(provider="qwen")
+
+
+def test_kaggle_batch_submits_once_and_preserves_order(monkeypatch):
+    from kaggle_connector import JobManager
+    calls = []
+
+    def fake_run_batch(_manager, worker, items, **kwargs):
+        calls.append(kwargs)
+        assert items == ["first", "second"]
+        assert '"voice": "Ryan"' in worker
+        assert '"model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"' in worker
+        assert "def initialize():" in worker
+        assert "def process_item(state, text):" in worker
+        return [_wav_bytes(0.1), _wav_bytes(0.2)], {"version": 1}
+
+    _stub_connector(monkeypatch, lambda *_a, **_kw: pytest.fail("must use generic batch API"))
+    monkeypatch.setattr(JobManager, "run_batch", fake_run_batch)
+    results = asyncio.run(_make_provider().synthesize_segments(
+        TTSRequest(text="first", voice_id="Ryan", language="en"), ["first", "second"]
+    ))
+    assert len(calls) == 1
+    assert [r.duration for r in results] == pytest.approx([0.1, 0.2])
+    assert [r.voice_used for r in results] == ["Ryan", "Ryan"]
+
+
+def test_kaggle_batch_rejects_missing_segment(monkeypatch):
+    from kaggle_connector import JobManager
+    _stub_connector(monkeypatch, lambda *_a, **_kw: pytest.fail("must use generic batch API"))
+    monkeypatch.setattr(JobManager, "run_batch", lambda *_a, **_kw: ([_wav_bytes()], {}))
+    with pytest.raises(TTSError, match="incomplete"):
+        asyncio.run(_make_provider().synthesize_segments(
+            TTSRequest(text="first", voice_id="Ryan"), ["first", "second"]
+        ))
+
+
+def test_kaggle_batch_rejects_invalid_input_before_submission(monkeypatch):
+    from kaggle_connector import JobManager
+    _stub_connector(monkeypatch, lambda *_a, **_kw: pytest.fail("must not submit"))
+    monkeypatch.setattr(JobManager, "run_batch", lambda *_a, **_kw: pytest.fail("must not submit"))
+    with pytest.raises(ValueError):
+        asyncio.run(_make_provider().synthesize_segments(
+            TTSRequest(text="first", voice_id="Ryan"), ["first", ""]
+        ))

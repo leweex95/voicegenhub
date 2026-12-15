@@ -1492,14 +1492,14 @@ files = [
 
 [[package]]
 name = "edge-tts"
-version = "7.2.7"
-description = "Microsoft Edge's TTS"
+version = "7.4.2"
+description = "Use Microsoft Edge's online text-to-speech service from Python or the command line"
 optional = false
-python-versions = ">=3.7"
+python-versions = ">=3.9"
 groups = ["main", "test"]
 files = [
-    {file = "edge_tts-7.2.7-py3-none-any.whl", hash = "sha256:ac11d9e834347e5ee62cbe72e8a56ffd65d3c4e795be14b1e593b72cf6480dd9"},
-    {file = "edge_tts-7.2.7.tar.gz", hash = "sha256:0127fba57a742bc48ff0a2a3b24b8324f7859260185274c335b4e54735aff325"},
+    {file = "edge_tts-7.4.2-py3-none-any.whl", hash = "sha256:af0a696013273e8637d44fa3fc7b261d6a3f00f1a28de6994e053a34037b2953"},
+    {file = "edge_tts-7.4.2.tar.gz", hash = "sha256:5fbb9f94f1bcde2964776cd62640e652a1f8b437e3d1b853e81af252e1136492"},
 ]
 
 [package.dependencies]
@@ -1507,9 +1507,6 @@ aiohttp = ">=3.8.0,<4.0.0"
 certifi = ">=2023.11.17"
 tabulate = ">=0.4.4,<1.0.0"
 typing-extensions = ">=4.1.0,<5.0.0"
-
-[package.extras]
-dev = ["black", "isort", "mypy", "pylint", "types-tabulate"]
 
 [[package]]
 name = "einops"
@@ -2280,8 +2277,8 @@ pyyaml = "^6.0"
 [package.source]
 type = "git"
 url = "https://github.com/leweex95/kaggle-gpu-connector.git"
-reference = "db07d9f"
-resolved_reference = "db07d9fd570aaa121f62cee1a7a767a887e44537"
+reference = "3b56546c21d92eea39064772d7417e429307186a"
+resolved_reference = "3b56546c21d92eea39064772d7417e429307186a"
 
 [[package]]
 name = "kagglesdk"
@@ -7132,4 +7129,4 @@ voice-cloning = ["torchcodec"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "8ad78e60ec93e579aa4dacc3af37504bb03b4f1699f280c0c07302ec6944a81f"
+content-hash = "1280be943af34be2881a8ec07d9cfdad4a448560abb251f15b6ab42c436b121c"

@@ -244,6 +244,31 @@ class VoiceGenHub:
         logger.info(f"Successfully generated {response.duration:.2f}s of audio")
         return response
 
+    async def generate_segments(
+        self, texts: List[str], *, voice: str, language: str = "en",
+        speed: float = 1.0, **kwargs,
+    ) -> List[TTSResponse]:
+        """Generate 1–8 independent WAVs using one Qwen Kaggle custom-voice job."""
+        if self._provider_id != "qwen-kaggle":
+            raise ValueError("Segment batching requires qwen-kaggle")
+        if not isinstance(texts, list) or not 1 <= len(texts) <= 8 or any(
+            not isinstance(t, str) or not t.strip() or len(t) > 5000 for t in texts
+        ):
+            raise ValueError("Provide 1–8 nonempty segments of at most 5000 characters")
+        if not 0.5 <= speed <= 2.0:
+            raise ValueError("Speed must be between 0.5 and 2.0")
+        await self.initialize()
+        voices = await self._voice_selector.get_all_voices()
+        resolved = next((v.id for v in voices if v.id.lower() == voice.lower()), None)
+        if resolved is None:
+            raise VoiceNotFoundError("Requested Qwen voice is unavailable")
+        request = TTSRequest(
+            text=texts[0], voice_id=resolved, language=language,
+            audio_format=AudioFormat.WAV, sample_rate=24000,
+            speed=speed, extra_params=kwargs,
+        )
+        return await self._provider.synthesize_segments(request, texts)
+
     def _extract_language_from_voice_name(self, voice_name: str) -> Optional[str]:
         """
         Extract language code from voice name.

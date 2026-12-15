@@ -148,6 +148,10 @@ backend. VoiceGenHub supplies the Qwen runner template, while
 output download. Kaggle credentials stay local. Each synthesis request creates
 one remote kernel run, so batching many tiny segments is not recommended.
 
+#### Independent narration segments (Python API)
+
+`await VoiceGenHub(provider="qwen-kaggle").generate_segments(texts, voice="Ryan", language="en")` generates one to eight separate WAV responses using one remote model load and one Kaggle job. Each text must be nonempty and at most 5000 characters. This API supports homogeneous custom-voice requests only; the existing single-request API and voice cloning remain unchanged. Output order matches input order; an incomplete archive fails the batch explicitly.
+
 #### Voice cloning on Kaggle
 
 Voice cloning works on Kaggle too. Supply a short reference WAV (3-10 seconds

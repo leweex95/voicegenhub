@@ -442,11 +442,8 @@ class TestErrorHandlingIntegration:
             audio_format=AudioFormat.MP3,
         )
 
-        try:
-            response = await provider.synthesize(request)
-            assert response.audio_data is not None
-        except Exception:
-            pass
+        response = await provider.synthesize(request)
+        assert response.audio_data
 
 
 class TestCLIIntegration:
@@ -498,7 +495,7 @@ class TestCLIIntegration:
 
         for i in range(1, 4):
             expected_file = tmp_path / f"test_multi_{provider}.wav_{i:02d}.wav"
-            assert expected_file.exists()
+            assert expected_file.exists(), result.stderr
             assert expected_file.stat().st_size > 0
 
     @pytest.mark.integration
@@ -524,5 +521,5 @@ class TestCLIIntegration:
 
         for i in range(1, 3):
             expected_file = tmp_path / f"test_effects_edge.wav_{i:02d}.wav"
-            assert expected_file.exists()
+            assert expected_file.exists(), result.stderr
             assert expected_file.stat().st_size > 0

@@ -457,7 +457,7 @@ class TestCLI:
                 cli,
                 ["synthesize", "test", *DEFAULT_SYNTH_ARGS, "--output", str(output_file), "--normalize"],
             )
-            assert result.exit_code == 0  # CLI doesn't exit on post-processing failure
+            assert result.exit_code == 1  # Failed effects must not report success
             mock_unlink.assert_not_called()
 
     @patch("voicegenhub.cli.VoiceGenHub")
@@ -474,7 +474,7 @@ class TestCLI:
                 cli,
                 ["synthesize", "test", *DEFAULT_SYNTH_ARGS, "--output", str(output_file), "--normalize"],
             )
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             mock_unlink.assert_not_called()
 
     @patch("voicegenhub.cli.VoiceGenHub")
