@@ -24,6 +24,74 @@ os.environ['TRANSFORMERS_ATTENTION_IMPLEMENTATION'] = 'eager'
 logger = get_logger(__name__)
 
 
+def _save_response(response, output, audio_format, lowpass, normalize,
+                   distortion, noise, reverb, pitch_shift):
+    """Save already-generated audio; report post-processing failure honestly."""
+    output_path = Path(output).resolve() if output else Path(".") / f"voicegenhub_output.{audio_format}"
+    logger.info(f"Target output path: {output_path}", path=str(output_path))
+    effects_requested = any([lowpass, normalize, distortion, noise, reverb, pitch_shift])
+
+    if effects_requested:
+        # Always use a true temp file for effects
+        with tempfile.NamedTemporaryFile(delete=False, suffix=f".{audio_format}") as tmp:
+            temp_path = Path(tmp.name)
+        response.save(temp_path, log=False)
+    else:
+        temp_path = output_path
+        response.save(temp_path)
+
+    # Apply post-processing effects if requested
+    if effects_requested:
+        import subprocess
+
+        # Build FFmpeg filter chain
+        audio_filters = []
+        complex_filter = None
+
+        if pitch_shift:
+            audio_filters.append(f"rubberband=pitch={2**(pitch_shift/12.0)}")
+        if lowpass:
+            audio_filters.append(f"lowpass=f={lowpass}")
+        if distortion:
+            audio_filters.append(f"volume={distortion}dB,acompressor=threshold=-6dB:ratio=20:attack=5:release=50")
+        if reverb:
+            audio_filters.append("aecho=0.8:0.9:1000:0.3")
+        if normalize:
+            audio_filters.append("dynaudnorm=f=150:g=15")
+
+        # Noise requires filter_complex (separate stream)
+        if noise:
+            noise_filter = (
+                f"anoisesrc=d=10:c=white:r=44100:a={noise}[noise];"
+                f"[0:a][noise]amix=inputs=2:duration=first"
+            )
+            if audio_filters:
+                complex_filter = noise_filter + "[mixed];" + "[mixed]" + ",".join(audio_filters)
+            else:
+                complex_filter = noise_filter
+
+        cmd = ["ffmpeg", "-i", str(temp_path)]
+        if complex_filter:
+            cmd.extend(["-filter_complex", complex_filter])
+        elif audio_filters:
+            cmd.extend(["-af", ",".join(audio_filters)])
+        cmd.extend(["-y", str(output_path)])
+
+        try:
+            subprocess.run(cmd, capture_output=True, check=True)
+            if temp_path != output_path and temp_path.exists():
+                temp_path.unlink()  # Remove temp file
+            logger.info(f"SUCCESS: Audio saved to: {output_path.absolute()}", path=str(output_path.absolute()))
+        except subprocess.CalledProcessError as e:
+            logger.warning(f"Post-processing failed: {e.stderr.decode()}")
+            raise RuntimeError(f"Post-processing failed; original audio retained at {temp_path}") from e
+        except FileNotFoundError as e:
+            raise RuntimeError(f"FFmpeg unavailable; original audio retained at {temp_path}") from e
+    else:
+        logger.info(f"SUCCESS: Audio saved to: {output_path.absolute()}", path=str(output_path.absolute()))
+
+
+
 def _process_single(
     text: str,
     provider: str,
@@ -74,68 +142,8 @@ def _process_single(
             **generation_kwargs,
         ))
 
-        output_path = Path(output).resolve() if output else Path(".") / f"voicegenhub_output.{audio_format}"
-        logger.info(f"Target output path: {output_path}", path=str(output_path))
-        effects_requested = any([lowpass, normalize, distortion, noise, reverb, pitch_shift])
-
-        if effects_requested:
-            # Always use a true temp file for effects
-            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{audio_format}") as tmp:
-                temp_path = Path(tmp.name)
-            response.save(temp_path, log=False)
-        else:
-            temp_path = output_path
-            response.save(temp_path)
-
-        # Apply post-processing effects if requested
-        if effects_requested:
-            import subprocess
-
-            # Build FFmpeg filter chain
-            audio_filters = []
-            complex_filter = None
-
-            if pitch_shift:
-                audio_filters.append(f"rubberband=pitch={2**(pitch_shift/12.0)}")
-            if lowpass:
-                audio_filters.append(f"lowpass=f={lowpass}")
-            if distortion:
-                audio_filters.append(f"volume={distortion}dB,acompressor=threshold=-6dB:ratio=20:attack=5:release=50")
-            if reverb:
-                audio_filters.append("aecho=0.8:0.9:1000:0.3")
-            if normalize:
-                audio_filters.append("dynaudnorm=f=150:g=15")
-
-            # Noise requires filter_complex (separate stream)
-            if noise:
-                noise_filter = (
-                    f"anoisesrc=d=10:c=white:r=44100:a={noise}[noise];"
-                    f"[0:a][noise]amix=inputs=2:duration=first"
-                )
-                if audio_filters:
-                    complex_filter = noise_filter + "[mixed];" + "[mixed]" + ",".join(audio_filters)
-                else:
-                    complex_filter = noise_filter
-
-            cmd = ["ffmpeg", "-i", str(temp_path)]
-            if complex_filter:
-                cmd.extend(["-filter_complex", complex_filter])
-            elif audio_filters:
-                cmd.extend(["-af", ",".join(audio_filters)])
-            cmd.extend(["-y", str(output_path)])
-
-            try:
-                subprocess.run(cmd, capture_output=True, check=True)
-                if temp_path != output_path and temp_path.exists():
-                    temp_path.unlink()  # Remove temp file
-                logger.info(f"SUCCESS: Audio saved to: {output_path.absolute()}", path=str(output_path.absolute()))
-            except subprocess.CalledProcessError as e:
-                logger.warning(f"Post-processing failed: {e.stderr.decode()}")
-                raise RuntimeError(f"Post-processing failed; original audio retained at {temp_path}") from e
-            except FileNotFoundError as e:
-                raise RuntimeError(f"FFmpeg unavailable; original audio retained at {temp_path}") from e
-        else:
-            logger.info(f"SUCCESS: Audio saved to: {output_path.absolute()}", path=str(output_path.absolute()))
+        _save_response(response, output, audio_format, lowpass, normalize,
+                       distortion, noise, reverb, pitch_shift)
 
     except Exception as e:
         logger.error(f"Error: {e}")
@@ -242,36 +250,10 @@ def _process_batch(
 
             response = asyncio.run(generate())
 
-            # Apply effects if requested (single processing with effects)
-            if effects_enabled:
-                _process_single(
-                    text=text,
-                    provider=provider,
-                    voice=voice,
-                    language=language,
-                    output=str(output_file),
-                    audio_format=audio_format,
-                    speed=speed,
-                    pitch=pitch,
-                    lowpass=lowpass,
-                    normalize=normalize,
-                    distortion=distortion,
-                    noise=noise,
-                    reverb=reverb,
-                    pitch_shift=pitch_shift,
-                    exaggeration=exaggeration,
-                    cfg_weight=cfg_weight,
-                    audio_prompt_path=audio_prompt_path,
-                    instruct=instruct,
-                    ref_audio=ref_audio,
-                    ref_text=ref_text,
-                    extra_params=extra_params,
-                )
-            else:
-                # Save output directly
-                response.save(output_file)
-                with lock:
-                    logger.info(f"SUCCESS: Audio saved to: {output_file.absolute()}", path=str(output_file.absolute()))
+            # Apply effects to the existing response, not a second synthesis.
+            _save_response(response, str(output_file), audio_format, lowpass,
+                           normalize, distortion, noise, reverb, pitch_shift)
+
             return True
 
         except Exception as e:

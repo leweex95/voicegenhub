@@ -463,7 +463,7 @@ class TestCLI:
                     "--normalize",
                 ],
             )
-            assert result.exit_code == 0  # CLI doesn't exit on post-processing failure
+            assert result.exit_code == 1  # Failed effects must not report success
             mock_unlink.assert_not_called()
 
     @patch("voicegenhub.cli.VoiceGenHub")
@@ -487,7 +487,7 @@ class TestCLI:
                     "--normalize",
                 ],
             )
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             mock_unlink.assert_not_called()
 
     @patch("voicegenhub.cli.VoiceGenHub")
@@ -856,7 +856,7 @@ class TestCLI:
                     str(tmp_path / "test.wav"),
                 ],
             )
-        assert result.exit_code == 0  # CLI doesn't exit on FFmpeg failure
+        assert result.exit_code == 1  # Failed effects must not report success
         assert "Post-processing failed" in caplog.text
 
 
@@ -1543,3 +1543,31 @@ class TestLanguageDetection:
         assert tts._extract_language_from_voice_name("") is None
         assert tts._extract_language_from_voice_name("en") == "en"
         assert tts._extract_language_from_voice_name("zh") == "zh"
+
+
+def test_batch_effects_synthesize_once_per_item(tmp_path):
+    from unittest.mock import AsyncMock, Mock, patch
+    response = Mock()
+    engine = AsyncMock()
+    engine.generate.return_value = response
+    with patch("voicegenhub.cli.VoiceGenHub", return_value=engine) as factory, \
+         patch("voicegenhub.cli._save_response") as save:
+        result = CliRunner().invoke(cli, ["synthesize", "one", "two",
+            *DEFAULT_SYNTH_ARGS, "--provider", "edge", "--normalize",
+            "--output", str(tmp_path / "batch.wav")])
+    assert result.exit_code == 0, result.output
+    assert factory.call_count == 1
+    assert engine.generate.await_count == 2
+    assert save.call_count == 2
+
+
+def test_batch_effects_failure_is_nonzero(tmp_path):
+    from unittest.mock import AsyncMock, Mock, patch
+    engine = AsyncMock()
+    engine.generate.return_value = Mock()
+    with patch("voicegenhub.cli.VoiceGenHub", return_value=engine), \
+         patch("voicegenhub.cli._save_response", side_effect=RuntimeError("FFmpeg failed")):
+        result = CliRunner().invoke(cli, ["synthesize", "one", "two",
+            *DEFAULT_SYNTH_ARGS, "--provider", "edge", "--normalize",
+            "--output", str(tmp_path / "batch.wav")])
+    assert result.exit_code == 1
